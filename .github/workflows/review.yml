@@ -380,6 +380,7 @@ jobs:
         Write plain, short English. Your final answer is the structured output only.
       RULE_ARGS: |
         --model opus
+        --effort high
         --max-turns 60
         --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
         --disallowedTools "Edit,Write,NotebookEdit,WebFetch,WebSearch"
