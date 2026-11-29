@@ -246,6 +246,7 @@ jobs:
         that only re-wraps lines or rewords, an earlier point now fixed, a check that passed. Say that in the summary.
       REVIEW_ARGS: |
         --model opus
+        --effort high
         --max-turns 60
         --allowedTools "Read,Grep,Glob,Bash(git diff:*),Bash(git log:*),Bash(git show:*)"
         --disallowedTools "Edit,Write,NotebookEdit,WebFetch,WebSearch"
@@ -1237,8 +1238,8 @@ jobs:
               env["CLAUDE_CODE_OAUTH_TOKEN"] = token
               with tempfile.TemporaryDirectory() as cwd:  # no project settings, hooks or MCP servers load
                   try:
-                      p = runner([claude, "-p", METER_PROMPT, "--model", "haiku", "--max-turns", "1", "--tools", "",
-                                  "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence",
+                      p = runner([claude, "-p", METER_PROMPT, "--model", "haiku", "--effort", "low", "--max-turns", "1",
+                                  "--tools", "", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence",
                                   "--disable-slash-commands", "--output-format", "stream-json", "--verbose"],
                                  cwd=cwd, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                                  timeout=METER_TIMEOUT)
@@ -1368,8 +1369,21 @@ jobs:
               return bool(FALL_BACK.search(str(res.get("result") or res.get("subtype") or ""))) or not res.get("num_turns")
 
 
+          # A copy of scripts/accounts/api_credits.py HOST_PREFIXES and HOST_NAMES (this file is fetched alone in GitHub Actions;
+          # a test keeps the copies the same): what a Claude desktop chat's shell carries. A run started from one inherits
+          # CLAUDE_CODE_ENTRYPOINT=claude-desktop, and a credit key then refuses it with "Credit balance is too low" at cost 0
+          # (record usage-and-accounts 832e1bd8, 2026-11-29), so the chain would skip every good credit key.
+          HOST_PREFIXES = ("CLAUDECODE", "CLAUDE_CODE_", "CLAUDE_AGENT_SDK_", "CCD_", "ANTHROPIC_")
+          HOST_NAMES = ("CLAUDE_EFFORT", "CLAUDE_PID", "CLAUDE_PREVIEW_CLASSIFIER_FLOOR",
+                        "MCP_CONNECTION_NONBLOCKING", "MCP_SERVER_CONNECTION_BATCH_SIZE", "OTEL_RESOURCE_ATTRIBUTES",
+                        "OTEL_SERVICE_NAME")
+          HOST_KEEP = ("CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_REMOTE", "CLAUDE_PROJECT_DIR")  # which chat and place: kept
+
+
           def run_claude(cmd: list, environ: dict, entry: dict, token: str, cwd=None, timeout=45 * 60) -> dict:
-              env = {k: v for k, v in environ.items() if k not in KEY_VARS and k not in (entry["env"], USAGE_KEY, READINGS_KEY)}
+              """One run on this entry's key alone: no other key and none of a host session's variables (HOST_PREFIXES)."""
+              env = {k: v for k, v in environ.items() if k not in KEY_VARS and k not in (entry["env"], USAGE_KEY, READINGS_KEY)
+                     and (k in HOST_KEEP or not (k.startswith(HOST_PREFIXES) or k in HOST_NAMES))}
               env["ANTHROPIC_API_KEY" if entry["kind"] == "api" else "CLAUDE_CODE_OAUTH_TOKEN"] = token
               try:
                   p = subprocess.run(cmd, cwd=cwd, env=env, capture_output=True, text=True, timeout=timeout)
