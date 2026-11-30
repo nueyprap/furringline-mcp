@@ -127,6 +127,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           ALERT_KEY: ${{ secrets.NIGHT_SHIFT_ALERT_KEY }}
+          # gh-token-broker caller deploy-self-fix: the pull request is opened as nuey-agents[bot] (merge.py)
+          GH_APP_BROKER_TOKEN: ${{ secrets.GH_APP_BROKER_TOKEN }}
           VERDICT: ${{ needs.verify.outputs.verdict }}
         run: |
           mode=reject; [ "$VERDICT" = pass ] && mode=merge

@@ -3,6 +3,11 @@
 
 It runs from the base branch's `.night-shift/merge.py` in a checkout of the base branch, with
 GH_TOKEN set to the workflow's GITHUB_TOKEN. It never runs code from the agent's branch.
+In pr mode the pull request is opened and brought up to date as nuey-agents[bot]: a 1-hour token from
+gh-token-broker (caller deploy-self-fix, Actions secret GH_APP_BROKER_TOKEN). GitHub refuses a pull
+request from GITHUB_TOKEN unless the repository lets Actions create them (a security setting that stays
+off, 2026-11-30), and an app-made pull request starts its checks like any other. Everything else,
+the merge included, still uses GITHUB_TOKEN.
 
   merge.py merge  --branch B --head SHA --base SHA --verdict verdict.json
   merge.py reject --branch B --head SHA --base SHA --verdict verdict.json
@@ -36,13 +41,16 @@ import urllib.request
 from pathlib import Path
 
 ALERT_URL = "https://email-screening.narathip.workers.dev/alert"
+BROKER_URL = "https://gh-token-broker.narathip.workers.dev/token"
 LOG_BRANCH = "night-shift-log"
 REPO = os.environ.get("GITHUB_REPOSITORY", "")
 NAME = REPO.rsplit("/", 1)[-1]  # repo name for the iMessage, without the owner
 
 
-def run(*cmd, check=True, cwd=None) -> str:
-    p = subprocess.run(list(cmd), capture_output=True, text=True, cwd=cwd)
+def run(*cmd, check=True, cwd=None, token=None) -> str:
+    """Run a command; `token` replaces GH_TOKEN for this one call (the bot token for PR writes)."""
+    env = {**os.environ, "GH_TOKEN": token} if token else None
+    p = subprocess.run(list(cmd), capture_output=True, text=True, cwd=cwd, env=env)
     if check and p.returncode != 0:
         raise RuntimeError(f"{' '.join(cmd[:3])} failed: {(p.stderr or p.stdout).strip()[:400]}")
     return p.stdout.strip()
@@ -69,6 +77,30 @@ def alert(type_: str, what: str, means: str = "", do: str = "", link: str = ""):
         urllib.request.urlopen(req, timeout=20).read()
     except Exception as e:  # never fail the job because the alert hub is down
         print(f"::warning::alert hub unreachable: {e}")
+
+
+def bot_token() -> str:
+    """A 1-hour nuey-agents[bot] token for this repository only, from gh-token-broker.
+    "" when the GH_APP_BROKER_TOKEN secret is not set: the caller then uses GITHUB_TOKEN as before
+    (which works only where the repository lets Actions create pull requests). A broker that answers
+    with an error raises, so the run ends as `error` with the reason in the log."""
+    caller = os.environ.get("GH_APP_BROKER_TOKEN", "")
+    if not caller:
+        print("::warning::GH_APP_BROKER_TOKEN secret not set; the pull request is opened with GITHUB_TOKEN")
+        return ""
+    req = urllib.request.Request(BROKER_URL, data=json.dumps({"repositories": [NAME]}).encode(), method="POST",
+                                 headers={"Authorization": f"Bearer {caller}", "Content-Type": "application/json",
+                                          "User-Agent": "night-shift/1.0"})  # Cloudflare blocks Python-urllib
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            token = json.loads(r.read()).get("token", "")
+    except Exception as e:
+        raise RuntimeError(f"gh-token-broker gave no token for {NAME}: {str(e)[:200]}") from None
+    if not token:
+        raise RuntimeError(f"gh-token-broker gave no token for {NAME}")
+    if os.environ.get("GITHUB_ACTIONS"):
+        print(f"::add-mask::{token}")
+    return token
 
 
 def dispatch_and_wait(workflow: str, ref: str, inputs: dict | None = None, timeout=1800) -> tuple[bool, str]:
@@ -135,16 +167,24 @@ def wait_from_main(pr: str, branch: str, timeout=1800) -> tuple[bool, str]:
     return False, f"{pr}: checks from main did not finish (timed out)"
 
 
-def pr_checks_and_wait(workflow: str, branch: str, timeout=1800) -> tuple[bool, str]:
-    """A PR opened by the workflow token gets its pull_request runs held for approval
-    ("action_required"). Approve them and wait; required checks are judged on the PR's
-    own run. Falls back to a workflow_dispatch run when no pull_request run appears."""
+def pr_checks_and_wait(workflow: str, branch: str, timeout=1800, head: str = "") -> tuple[bool, str]:
+    """Wait for the PR's own pull_request run of `workflow` on `head` (the PR's head commit; an older
+    commit's run does not count, 2026-11-30: bringing the branch up to date makes a new head). A run that
+    waits for approval ("action_required", a PR opened by the workflow token) is approved first.
+    Falls back to a workflow_dispatch run when no pull_request run appears.
+    review.yml always goes through a dispatch (2026-11-02): its pull_request run starts nothing any more (the
+    review starts after CI, and a dispatch run posts the required check `review` on the branch head)."""
+    if workflow == "review.yml":
+        return dispatch_and_wait(workflow, branch, timeout=timeout)
     deadline = time.time() + 90
     run_id = None
     while time.time() < deadline and not run_id:
         rows = json.loads(run("gh", "run", "list", "--repo", REPO, "--workflow", workflow, "--branch", branch,
-                              "--event", "pull_request", "--limit", "5", "--json", "databaseId,status,conclusion"))
+                              "--event", "pull_request", "--limit", "5",
+                              "--json", "databaseId,status,conclusion,headSha"))
         for r in rows:
+            if head and r.get("headSha") != head:
+                continue
             run_id = r["databaseId"]
             if r["conclusion"] == "action_required" or r["status"] == "action_required":
                 run("gh", "api", "-X", "POST", f"repos/{REPO}/actions/runs/{run_id}/approve", check=False)
@@ -264,13 +304,17 @@ def main(argv=None) -> int:
         if cfg.get("merge_mode", "push") == "pr":
             existing = run("gh", "pr", "list", "--repo", REPO, "--head", a.branch, "--state", "open",
                            "--json", "url", "--jq", ".[0].url // empty")
+            bot = bot_token()
             pr = existing or run("gh", "pr", "create", "--repo", REPO, "--base", base_branch, "--head", a.branch,
-                                 "--title", title, "--body", body)
+                                 "--title", title, "--body", body, token=bot)
             entry["pr"] = pr
-            run("gh", "api", "-X", "PUT", f"repos/{REPO}/pulls/{pr.rsplit('/', 1)[-1]}/update-branch", check=False)
+            run("gh", "api", "-X", "PUT", f"repos/{REPO}/pulls/{pr.rsplit('/', 1)[-1]}/update-branch", check=False,
+                token=bot)
             time.sleep(10)
             for wf in cfg.get("dispatch_before_merge", []):
-                ok, url = pr_checks_and_wait(wf, a.branch)
+                head = run("gh", "pr", "view", pr, "--repo", REPO, "--json", "headRefOid", "--jq", ".headRefOid",
+                           check=False)
+                ok, url = pr_checks_and_wait(wf, a.branch, head=head)
                 if not ok:
                     run("gh", "pr", "close", pr, "--repo", REPO, "--comment", f"Night Shift: required check failed: {url}",
                         check=False)
