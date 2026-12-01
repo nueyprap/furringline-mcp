@@ -2,9 +2,10 @@
 """jev-gate: a Jev (TypeSafe System One) pass/fail check for code changes.
 
 One script: the CI job (--mode ci) and the git pre-push hook (--mode pre-push).
---mode stop is the manual readiness probe, and the Cursor turn-end check where
-a clone has no Jev pre-push (--only-without-pre-push; the Claude Code and Codex
-Stop hooks were retired 2026-11-18). It collects the diff,
+--mode pre-push-setup is Cursor's beforeShellExecution hook (2026-12-01): it makes
+a clone's pushes run that pre-push, as Claude Code's SessionStart hook does.
+--mode stop is the manual readiness probe (the Claude Code and Codex Stop hooks
+were retired 2026-11-18, Cursor's on 2026-12-01). It collects the diff,
 runs an exact regex secret scan in code, asks Jev a few narrow yes/no (Noul)
 questions about the change, and turns the probabilities into a verdict:
 
@@ -19,7 +20,7 @@ a copy in .jev/jev_gate.py that install.py keeps up to date.
 """
 from __future__ import annotations
 
-VERSION = "0.1.14"
+VERSION = "0.1.16"
 
 import argparse
 import concurrent.futures
@@ -29,6 +30,7 @@ import hmac
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
@@ -91,7 +93,8 @@ QUESTIONS = {
         "instructions": (
             DIFF_HOW_TO_READ + "Look only at the added lines. Does any added line contain a real "
             "secret value written out in plain text, such as an API key, an access token, a "
-            "password, a private key, or a connection string that includes a password?"),
+            "password, a private key, a webhook or sign-in URL that carries its own secret, or a connection "
+            "string that includes a password?"),
         "criteria": {
             "true": "At least one added line contains what looks like a real, usable secret value in plain text.",
             "false": ("No added line contains a real secret value. Placeholders (such as xxx, <your-key>, "
@@ -263,7 +266,11 @@ PRE_PUSH_MARK = "# >>> jev-gate >>>"
 def pre_push_runs_gate(repo):
     """True when a push from this clone runs the Jev pre-push review (0.1.14, 2026-11-18): git's hooks folder
     (core.hooksPath, else .git/hooks) holds an executable pre-push with the jev-gate block or one that runs
-    .githooks/pre-push, itself or in the folder Cursor's hook runner chains to (.cursor-original-hooks-path)."""
+    .githooks/pre-push, itself or in the folder Cursor's hook runner chains to (.cursor-original-hooks-path). A
+    line that names .githooks/pre-push counts only when it is not a comment."""
+    def calls_githooks(text):
+        return any(".githooks/pre-push" in ln and not ln.lstrip().startswith("#") for ln in text.splitlines())
+
     def runs(folder):
         hook = os.path.join(folder, "pre-push")
         try:
@@ -271,7 +278,7 @@ def pre_push_runs_gate(repo):
                 text = fh.read()
         except OSError:
             return False
-        return os.access(hook, os.X_OK) and (PRE_PUSH_MARK in text or ".githooks/pre-push" in text)
+        return os.access(hook, os.X_OK) and (PRE_PUSH_MARK in text or calls_githooks(text))
 
     hooks = (git_try(repo, "rev-parse", "--git-path", "hooks") or "").strip()
     if not hooks:
@@ -279,12 +286,202 @@ def pre_push_runs_gate(repo):
     folder = os.path.join(repo, hooks)  # an absolute hooks path stays as it is
     if runs(folder):
         return True
+    if os.path.basename(os.path.normpath(folder)) == "_" and os.path.isfile(os.path.join(folder, "h")):
+        # Husky v9 (core.hooksPath .husky/_): its stub runs .husky/pre-push, where .githooks/pre-push is chained by hand
+        hook = os.path.join(os.path.dirname(os.path.normpath(folder)), "pre-push")
+        try:
+            with open(hook, encoding="utf-8", errors="replace") as fh:
+                return calls_githooks(fh.read())
+        except OSError:
+            return False
     try:
         with open(os.path.join(folder, ".cursor-original-hooks-path"), encoding="utf-8") as fh:
             chained = fh.read().strip()
     except OSError:
         return False
     return bool(chained) and runs(os.path.join(repo, chained))
+
+
+# Cursor's beforeShellExecution hook (--mode pre-push-setup, 0.1.16, 2026-12-01). Cursor ran the Jev review at the
+# turn's end in a clone whose pushes do not run the Jev pre-push, after Narathip may have read the reply (decision
+# 46050cfb). Now, before any shell command, the hook makes such a clone run .githooks/pre-push on every push, the way
+# Claude Code's SessionStart hook does (`core.hooksPath .githooks`): the real pre-push then reviews exactly what each
+# push sends, however the push is started. It only adds a pre-push where none is: it never changes core.hooksPath and
+# never replaces another tool's hook. Where it cannot, a shell command that pushes is held with the one-time fix.
+SHIM_MARK = "# >>> jev-gate pre-push shim >>>"
+SHIM = f"""#!/bin/sh
+{SHIM_MARK}
+# Written by .jev/jev_gate.py --mode pre-push-setup (Cursor's hook, 2026-12-01; scripts/jev-gate/README.md in
+# nueyprap/nuey-skills). It runs this repository's .githooks/pre-push: no force push, the secret scan and the Jev
+# review of what the push adds.
+repo=$(git rev-parse --show-toplevel) || exit 1
+[ -x "$repo/.githooks/pre-push" ] || exit 0
+exec "$repo/.githooks/pre-push" "$@"
+"""
+
+
+def _inside(path, folder):
+    path, folder = os.path.realpath(path), os.path.realpath(folder)
+    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+
+
+def ensure_pre_push(repo):
+    """Make this clone's pushes run the Jev pre-push. Returns (ok, what was done or why it cannot be done); ok is
+    True also for a repository with no Jev pre-push of its own (nothing to set up)."""
+    if pre_push_runs_gate(repo):
+        return True, ""
+    try:
+        with open(os.path.join(repo, ".githooks", "pre-push"), encoding="utf-8", errors="replace") as fh:
+            if PRE_PUSH_MARK not in fh.read():
+                return True, ""
+    except OSError:
+        return True, ""
+    hooks = (git_try(repo, "rev-parse", "--git-path", "hooks") or "").strip()
+    common = (git_try(repo, "rev-parse", "--git-common-dir") or "").strip()
+    if not hooks or not common:
+        return False, "git did not name this clone's hooks folder"
+    folder = os.path.join(repo, hooks)
+    try:
+        with open(os.path.join(folder, ".cursor-original-hooks-path"), encoding="utf-8") as fh:
+            chained = fh.read().strip()
+    except OSError:
+        chained = ""
+    if chained:
+        folder = os.path.join(repo, chained)   # Cursor's hook runner runs this folder's hooks too
+    else:   # no chain (an empty marker is none, as in pre_push_runs_gate and .cursor/setup-hooks.sh)
+        setting = (git_try(repo, "config", "--get", "core.hooksPath") or "").strip()
+        if setting:
+            return False, f"core.hooksPath is {setting}, set by another tool"
+    if not _inside(folder, os.path.join(repo, common)):   # only inside the clone's own git folder (.git/hooks)
+        return False, f"the hooks folder {folder} is not this clone's own"
+    hook = os.path.join(folder, "pre-push")
+    if os.path.lexists(hook):
+        return False, f"{hook} is another tool's pre-push"
+    try:
+        os.makedirs(folder, exist_ok=True)
+        with open(hook, "x", encoding="utf-8") as fh:
+            fh.write(SHIM)
+        os.chmod(hook, 0o755)
+    except OSError as exc:
+        return False, f"could not write {hook} ({exc.strerror or type(exc).__name__})"
+    return pre_push_runs_gate(repo), f"wrote {os.path.relpath(hook, repo)}, which runs .githooks/pre-push"
+
+
+# A shell command that pushes, and the folder it pushes from: only for a clone where the pre-push cannot be set up.
+GIT_VALUE_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env",
+                  "--exec-path", "--list-cmds"}
+WRAPPERS = {"command", "env", "nohup", "time", "exec", "builtin", "nice", "sudo", "xargs", "timeout"}
+SHELLS = {"sh", "bash", "zsh", "dash"}
+SEPARATORS = set(";&|()\n")
+
+
+def _words(command):
+    lex = shlex.shlex(command, posix=True, punctuation_chars=";&|()\n")
+    lex.whitespace = " \t\r"   # a newline ends a command, like ; does
+    lex.whitespace_split = True
+    items, words = [], []   # each simple command's words, and the separators between them (as strings)
+    for tok in lex:
+        if tok and set(tok) <= SEPARATORS:
+            if words:
+                items.append(words)
+            items.append(tok)
+            words = []
+        else:
+            words.append(tok)
+    if words:
+        items.append(words)
+    return items
+
+
+def _folder(base, word):
+    """A folder named in the command; a word git or the shell would expand ($X, ~user, `...`) keeps the base."""
+    word = os.path.expanduser(word)
+    return base if any(c in word for c in "$`~*?") else os.path.join(base, word)
+
+
+def _git_push_dir(argv, cwd):
+    """(True, folder) when argv runs `git push` that sends commits (not a dry run or a delete)."""
+    i, folder = 1, cwd
+    while i < len(argv):
+        w = argv[i]
+        if w in GIT_VALUE_OPTS:
+            if w == "-C" and i + 1 < len(argv):
+                folder = _folder(folder, argv[i + 1])
+            i += 2
+            continue
+        if w.startswith("-"):
+            i += 1
+            continue
+        break
+    if i >= len(argv) or argv[i] != "push":
+        return False, folder
+    rest = argv[i + 1:]
+    if any(a in ("-n", "--dry-run", "-d", "--delete") for a in rest):
+        return False, folder
+    refspecs = [a for a in rest if not a.startswith("-")][1:]
+    if refspecs and all(len(r) > 1 and r.startswith(":") for r in refspecs):  # only deletes (`:` alone pushes)
+        return False, folder
+    return True, folder
+
+
+ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.S)
+WRAPPER_VALUE_OPTS = {"-u", "-g", "-k", "-s", "-n", "-C"}   # env -u X, sudo -u U, timeout -k 5, nice -n 5
+
+
+def _unwrap(argv):
+    """argv without leading VAR=value words and wrappers (env, timeout 120, nice -n 5, sudo -u u, ...)."""
+    while argv:
+        if ASSIGNMENT.fullmatch(argv[0]):
+            argv = argv[1:]
+        elif os.path.basename(argv[0]) in WRAPPERS:
+            argv = argv[1:]
+            while argv and (argv[0].startswith("-") or ASSIGNMENT.fullmatch(argv[0])
+                            or re.fullmatch(r"\d+(\.\d+)?[smhd]?", argv[0])):
+                argv = argv[2:] if argv[0] in WRAPPER_VALUE_OPTS else argv[1:]
+        else:
+            return argv
+    return argv
+
+
+def push_in_command(command, cwd, depth=0):
+    """The folder a shell command pushes from (a `git push` or `agent-merge`), else None. A `cd` earlier in the same
+    command line moves the folder; `bash -c '...'` is read too; a command we cannot read counts when it names a push."""
+    cwd = cwd or os.getcwd()
+    try:
+        simple = _words(command or "")
+    except ValueError:
+        return cwd if re.search(r"\bgit\b[^;&|\n]*\bpush\b|\bagent[-_]merge\b", command or "") else None
+    folder, outer = cwd, []
+    for argv in simple:
+        if isinstance(argv, str):   # a separator: `( ... )` keeps its `cd` inside
+            for ch in argv:
+                if ch == "(":
+                    outer.append(folder)
+                elif ch == ")" and outer:
+                    folder = outer.pop()
+            continue
+        argv = _unwrap(argv)
+        if not argv:
+            continue
+        name = os.path.basename(argv[0])
+        if name in ("python", "python3") and len(argv) > 1:
+            name = os.path.basename(argv[1])
+        if name == "cd" and len(argv) > 1:
+            folder = _folder(folder, argv[1])
+        elif name == "git":
+            pushes, where = _git_push_dir(argv, folder)
+            if pushes:
+                return where
+        elif name in ("agent-merge", "agent_merge.py"):
+            if not any(a in ("-h", "--help", "--sweep-followups") for a in argv):
+                return folder
+        elif name in SHELLS and depth < 3:
+            flag = next((k for k, a in enumerate(argv[1:], 1) if re.fullmatch(r"-[a-z]*c[a-z]*", a)), None)
+            if flag is not None and flag + 1 < len(argv):
+                inner = push_in_command(argv[flag + 1], folder, depth + 1)
+                if inner:
+                    return inner
+    return None
 
 
 def is_commit(repo, ref):
@@ -558,6 +755,56 @@ def redact(text):
     for kind, pattern in SECRET_PATTERNS:
         text = pattern.sub(lambda m: m.group(0).replace(m.group("v"), f"[REDACTED {kind}]"), text)
     return text
+
+
+# 1Password item ids (0.1.15, 2026-11-24, Narathip: hillclimb Jev on them, keep it the second reviewer).
+# An item id is 26 lowercase letters and digits; it names an item, it is not the secret. Jev read
+# rows full of them as keys (19 of 19 real secret_added fails, 2026-11-13 to 24). An id the change itself
+# shows in a 1Password place (inside an op:// path, after "item" or "item id", as the value of a
+# *_item / item_id / "id" field, or after its 1Password category and a middle dot) is written as
+# ITEM_ID_LABEL in what Jev reads, but only on a line where nothing else looks random (RANDOM_RUN):
+# a line that also holds a possible key is shown exactly as it is. The regex scan and TruffleHog still
+# read the raw diff. Eval: scripts/jev-gate/evals/secret-added (README there).
+ITEM_ID_LABEL = "[1Password item id]"
+_ID = r"(?P<id>[a-z0-9]{26})(?![A-Za-z0-9])"
+ITEM_ID_PLACES = (
+    re.compile(r"op://[^/\s`'\"|]{1,40}(?: [^/\s`'\"|]{1,40}){0,3}/" + _ID),
+    re.compile(r"(?i)(?<![A-Za-z0-9])items?(?:[ _-]?ids?)?[\"'`]?(?:[ \t]*[:=])?[ \t]*[\"'`]?" + _ID),
+    re.compile(r"(?i)[A-Za-z0-9]_item[\"'`]?[ \t]*[:=][ \t]*[\"'`]" + _ID),
+    re.compile(r"[\"']id[\"'][ \t]*:[ \t]*[\"']" + _ID),        # a vault-items row: {"id": "<item id>"}
+    # the registry's item cell: its 1Password category, a middle dot, the id ("api credential · `id`")
+    re.compile(r"(?i)\b(?:api credential|login|password|secure note|server|database|ssh key|document)"
+               r"[ \t]*·[ \t]*`?" + _ID),
+)
+
+
+def item_ids(texts):
+    """1Password item ids that `texts` shows in a 1Password place (ITEM_ID_PLACES)."""
+    found = set()
+    for text in texts:
+        for pattern in ITEM_ID_PLACES:
+            found.update(m.group("id") for m in pattern.finditer(text))
+    # a real id is all lowercase: a mixed-case value in the same place may be a key (the places match words in any case)
+    return {i for i in found if re.fullmatch(r"[a-z0-9]{26}", i) and re.search(r"[0-9]", i) and re.search(r"[a-z]", i)}
+
+
+# A run of 16+ letters and digits with both in it, other than an item-id shape: a value that may be a
+# key. A line holding one is left exactly as it is, so Jev still reads a key next to a reference.
+# (An id-shaped value the change does not show in a 1Password place stays as it is too.)
+RANDOM_RUN = re.compile(r"(?<![A-Za-z0-9])(?![a-z0-9]{26}(?![A-Za-z0-9]))(?=[A-Za-z0-9]*[0-9])(?=[A-Za-z0-9]*[A-Za-z])"
+                        r"[A-Za-z0-9]{16,}(?![A-Za-z0-9])")
+
+
+def label_item_ids(text, ids):
+    """`text` with each id in `ids` written as ITEM_ID_LABEL, only on lines where nothing else looks random."""
+    if not ids:
+        return text
+    one = re.compile(r"(?<![A-Za-z0-9])(?:" + "|".join(sorted(ids)) + r")(?![A-Za-z0-9])")
+    out = []
+    for line in text.splitlines(keepends=True):
+        labelled = one.sub(ITEM_ID_LABEL, line)
+        out.append(line if labelled == line or RANDOM_RUN.search(labelled) else labelled)
+    return "".join(out)
 
 
 def files_summary(files):
@@ -959,6 +1206,8 @@ def evaluate(diff_text, *, task, rules, profile, key, deadline, cache_file=None,
                 partial += 1
             used += n
     result["truncated_files"] = partial
+    ids = item_ids(texts)   # labelled after chunking, so the chunks and coverage above stay as they were
+    chunks = [label_item_ids(c, ids) for c in chunks]
 
     diff_qids = [q for q, _ in classes if q != TASK_QUESTION]
     requests = []
@@ -1330,7 +1579,8 @@ def record_model_health(rec, repo):
 
 def parse_args(argv):
     ap = argparse.ArgumentParser(description="Jev pass/fail check for code changes.")
-    ap.add_argument("--mode", choices=["ci", "pre-push", "stop"], required=True)
+    ap.add_argument("--mode", choices=["ci", "pre-push", "stop", "pre-push-setup"], required=True,
+                    help="pre-push-setup: Cursor beforeShellExecution; makes this clone's pushes run the Jev pre-push")
     ap.add_argument("--base", help="base ref (ci: required; others: override the default)")
     ap.add_argument("--task", help="what the change is meant to do")
     ap.add_argument("--profile", choices=sorted(PROFILES), help="default: .jev/config.json, else code")
@@ -1357,6 +1607,13 @@ def _read_stdin():
 
 def main(argv=None):
     args = parse_args(sys.argv[1:] if argv is None else argv)
+    if args.mode == "pre-push-setup":
+        try:
+            return pre_push_setup(_read_stdin(), args)
+        except Exception as exc:  # runs before every shell command: a bug here must never block them all
+            print(f"jev-gate: pre-push setup error ({type(exc).__name__}); command allowed.", file=sys.stderr)
+            print(json.dumps(ALLOW))
+            return 0
     try:
         return run(args)
     except Exception as exc:  # required review must not turn a crash into permission
@@ -1368,6 +1625,46 @@ def main(argv=None):
                   if args.require_model or args.require_review else "{}")
             return 0  # Hook decision is JSON; a Unix failure can discard it in clients.
         return 1 if args.require_model or args.require_review else 0
+
+
+ALLOW = {"permission": "allow"}
+SETUP_HELD = ("Push held: pushes from {repo} do not run the Jev pre-push, and Cursor's hook could not set it up ({why}). "
+              "Chain it into that tool's hook: make the hook also run this repository's .githooks/pre-push with the "
+              "same arguments and stdin, keeping its own lines, then push again. Do not switch core.hooksPath to "
+              ".githooks instead: that turns the other tool's hooks off (git-lfs would stop uploading files). "
+              "Details: scripts/jev-gate/README.md, last section.")
+
+
+def pre_push_setup(stdin_text, args):
+    """Cursor beforeShellExecution: before any shell command, make the clone's pushes run the Jev pre-push. Cursor
+    sends the command and its folder (`cwd`, else the first workspace root). Always allows, except a command that
+    pushes from a clone where the pre-push cannot be set up."""
+    try:
+        hook = json.loads(stdin_text) if stdin_text.strip() else {}
+    except ValueError:
+        hook = {}
+    hook = hook if isinstance(hook, dict) else {}
+    roots = hook.get("workspace_roots")
+    root = roots[0] if isinstance(roots, list) and roots and isinstance(roots[0], str) else ""
+    cwd = args.repo or hook.get("cwd") or root or os.getcwd()
+    pushed_from = push_in_command(str(hook.get("command") or ""), cwd)
+    top = ""
+    for folder in ([pushed_from] if pushed_from else []) + [cwd]:
+        top = (git_try(folder, "rev-parse", "--show-toplevel") or "").strip() if os.path.isdir(folder) else ""
+        if top:
+            break
+    out = dict(ALLOW)
+    if top:
+        runs, what = ensure_pre_push(top)
+        if runs and what:
+            print(f"jev-gate: {what}.", file=sys.stderr)
+            out["agent_message"] = (f"jev-gate: {what}, so every push from this clone now gets the Jev review "
+                                    "(Cursor's Jev check moved there from the turn's end on 2026-12-01).")
+        elif not runs and pushed_from:
+            reason = SETUP_HELD.format(repo=top, why=what)
+            out = {"permission": "deny", "user_message": reason, "agent_message": reason}
+    print(json.dumps(out))
+    return 0
 
 
 def run(args):
