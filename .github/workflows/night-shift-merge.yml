@@ -24,7 +24,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-2
     timeout-minutes: 60
     permissions:
       contents: read
@@ -105,7 +105,7 @@ jobs:
     if: >-
       (github.event_name == 'workflow_dispatch' || github.event.workflow_run.head_repository.full_name == github.repository)
       && (needs.verify.outputs.verdict == 'pass' || needs.verify.outputs.verdict == 'fail')
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-2
     timeout-minutes: 75
     permissions:
       contents: write

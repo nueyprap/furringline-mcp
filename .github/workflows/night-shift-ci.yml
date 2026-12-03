@@ -9,7 +9,7 @@ on:
 permissions: {}
 jobs:
   signal:
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-2
     timeout-minutes: 2
     steps:
       - run: echo "Night Shift branch ${GITHUB_REF_NAME} at ${GITHUB_SHA}; night-shift-merge gates it next."
