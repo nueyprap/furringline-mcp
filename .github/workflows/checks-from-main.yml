@@ -20,7 +20,7 @@ concurrency:
 
 jobs:
   scope:
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-2
     timeout-minutes: 5
     permissions:
       contents: read
@@ -68,6 +68,8 @@ jobs:
       pr_ref: ${{ github.event.pull_request.base.sha }}
 
   # Main's second reviewer. It checks out main and reads the PR as git data, never running it.
+  # statuses: write and actions: read because review.yml asks for them (it posts `review` itself after CI and reads its
+  # last round from an artifact, 2026-11-02); a called workflow that asks for more than its caller grants does not start.
   # Same repository only: it gets the Claude plan secrets, so a fork's PR never starts it (it fails below).
   main-review:
     needs: scope
@@ -83,7 +85,7 @@ jobs:
   checks-from-main:
     needs: [scope, main-ci, base-ci, main-review]
     if: ${{ !cancelled() && !(needs.scope.result == 'success' && needs.scope.outputs.gates_changed == 'false') }}
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-2
     timeout-minutes: 5
     permissions: {}
     steps:

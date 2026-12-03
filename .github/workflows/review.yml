@@ -67,7 +67,7 @@ jobs:
       (github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'pull_request' &&
       contains(fromJSON('["success","skipped"]'), github.event.workflow_run.conclusion) &&
       github.event.workflow_run.head_repository.full_name == github.repository))
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-2
     timeout-minutes: 45
     env:
       # The answers run (workflow_dispatch with input pr): see the header.
@@ -219,14 +219,25 @@ jobs:
             something the diff contradicts: the named test does not exist in the branch, cannot fail, or does not
             touch the change it claims to prove (kind "fake-tests"), or the claimed result cannot be true of this
             code (kind "does-not-match-description").
+        12. Model calls (2026-11-30): each model call the diff adds or changes (an agent CLI run, `codex exec`, an API
+            body or SDK call, a run spec, `*_ARGS`, a scheduled-task template, a subagent file) names its model and
+            its level where the call is written. Text never run is no call. A level in a variable the code fills
+            counts; a written-out value, default or fallback is judged as written; nothing fills a `$x` in a template
+            or subagent file. A template whose status says it does not run may leave both out. In
+            nueyprap/nuey-skills, judge by the rule as this pull request has it (the diff's new lines count): Grep,
+            then Read with an offset, the "Every call names both" section of .agents/skills/model-selection/SKILL.md,
+            the `LADDER =` line of scripts/jobq/model_pick.py (a Claude pair is a rung, or has an `off-ladder:`
+            comment with a measured result or his dated words) and the `ALLOW = {` block of scripts/checks/model_calls.py (an entry
+            excuses its call). Elsewhere ask only for a model and the provider's own level, or a note that it
+            cannot be set. A miss is kind "rule-broken"; the fix names both in the call.
 
         verdict "fail" only for a real problem: a bug, a risk from question 3, fake tests, a broken
         rule, an old problem brought back (question 2), a change lost in a merge
         (question 6; leftover conflict markers always fail), new
         data with no backup (question 7), a plan-login-ok marker on a line that sends the login
         (question 8), a false lesson check claim (question 9), a run-now skip with no honest reason
-        (question 10), a Proof line the diff contradicts (question 11), or a change that does not do what it
-        claims. A missing or partial proof (question 11) is not a failure. Style,
+        (question 10), a Proof line the diff contradicts (question 11), a model call that names no model or
+        no level, or an off-ladder pair with no `off-ladder:` comment (question 12), or a change that does not do what it claims. A missing or partial proof (question 11) is not a failure. Style,
         naming, small refactors and "could be nicer" are not failures: put them in notes. When unsure whether something is real, read
         more code before deciding. Each problem needs the file, the line when you can, what is wrong
         in one or two plain sentences, and the exact fix the author agent should make.
@@ -482,7 +493,8 @@ jobs:
           RULE_NAMES = ("AGENTS.md", "CLAUDE.md", "APPROVAL_RULES.md", "MULTI_AGENT_WORKFLOW.md", "SOUL.md", "GEMINI.md",
                         ".cursorrules")
           RULE_GLOBS = (".agents/skills/*/SKILL.md", ".claude/skills/*/SKILL.md", "skills/**/SKILL.md", ".cursor/rules/*",
-                        ".githooks/*", ".claude/settings.json", ".codex/hooks.json", ".cursor/hooks.json", "hooks/hooks.json")
+                        ".githooks/*", ".claude/settings.json", ".codex/hooks.json", ".cursor/hooks.json", "hooks/hooks.json",
+                        ".claude/agents/*.md")
           # Code that can stop an agent: a Claude Code / Codex / Cursor hook answer that blocks or denies.
           HOOK_MARK = _re.compile(r"""["']decision["']\s*:\s*["']block["']|permissionDecision|hookSpecificOutput""")
           NOT_CODE_EXT = (".md", ".mdx", ".markdown", ".rst", ".txt", ".json", ".yml", ".yaml", ".toml", ".html", ".css")
@@ -984,8 +996,10 @@ jobs:
               key_chain.py plan            the chain this environment would try, without running anything
 
           Order: API keys first, then the plans (Narathip, 2026-11-24: "ok change it to api keys first"): API credit can be
-          spent only through an API key and is lost at the end of each month, while plan usage serves every other job; the
-          personal Console key (10 below) runs last of the API keys, before team. The numbers below are the chain's order.
+          spent only through an API key and is lost at the end of each month, while plan usage serves every other job; personal's Console key (10 below) has no special place: it sits where this fixed list puts it, like any
+          other key (Narathip, 2026-11-30: "treat personal credit the same way as other credits"; the local step,
+          scripts/accounts/api_credits.py, orders every credit by its soonest reset). The numbers below are the chain's order.
+          Old-Way: until 2026-11-30 personal's key was named as last of the API keys, before team.
           Old-Way: from 2026-10-25 ("so we start with weekly limit first, from work then personal, then console credit, from
           work then personal") the plans ran first and the API keys last; the extra-usage tier and the personal plan key were
           removed on 2026-11-19, below.
@@ -1005,7 +1019,7 @@ jobs:
                                A key whose organization has no credit yet ends on a credit-balance error and the next key runs;
                                an empty secret (no key saved yet) is skipped.
             9. console-work    work Console API key (ANTHROPIC_API_KEY_CONSOLE_WORK), monthly API credits
-           10. console         personal Console API key (ANTHROPIC_API_KEY_CONSOLE), last of the API keys, before team; its monthly
+           10. console         personal Console API key (ANTHROPIC_API_KEY_CONSOLE), no special place; its monthly
                                API credits do not touch his personal plan's usage, so it stays (Narathip, 2026-11-19)
            11. team            team account token, the FURRINGLINE Team seat (CLAUDE_CODE_OAUTH_TOKEN_WORK), only while
                                its plan has room
@@ -1057,18 +1071,21 @@ jobs:
           A CLAUDE_KEY_CHAIN written with the old names (work = the Team seat, workmax) is read the old way
           when it names no `team` entry.
 
-          A plan token does not fail at the weekly limit: it silently bills extra usage. So for a `room` key one tiny
-          Haiku turn through Claude Code (`claude -p --output-format stream-json --verbose`, the token in
+          A plan token whose extra usage is on does not fail at its limit: it silently bills extra usage. So for a `room` key one
+          tiny Haiku turn through Claude Code (`claude -p --output-format stream-json --verbose`, the token in
           CLAUDE_CODE_OAUTH_TOKEN) reads the plan meter from its rate_limit_event first, and the key is skipped
           when the plan is at its limit, the meter is at the cap, extra usage is in use, or the read fails.
           Status `allowed_warning` (only near a limit) still counts as room; the cap decides.
+          Every plan is used up to its ceiling (Narathip, 2026-12-02, record usage-and-accounts dcf21ce4: "i want every plan to
+          get used up to 100% not stoppped before that"): 100% where the meter says extra usage is off (the plan then ends a run
+          at its real limit, and the next key carries on), 98% where it does not say so (EXTRA_ON_CAP, below).
 
           Shared readings first (2026-11-19, the usage readings job; design projects/accounts-routing/readings-debate-2026-11-19).
           Before the first plan key's check, one read-only call fetches the newest reading per plan from the router
           (public.jobq_router_usage_latest, the Supabase table jobq.usage_readings that the Macs, the XPS and live jobs fill) with
           the narrow `usage-ci` key JOBQ_USAGE_CI_KEY. It can read only those readings: no job details, no writes, never the pool key.
           - Any plan key: a shared reading up to 10 min old (SHARED_MAX_S) decides with no Haiku turn, by the same room rule as a
-            turn's reading (room_reason). A shared reading does not say whether extra usage is off, so it is held to the 97% cap;
+            turn's reading (room_reason). A shared reading does not say whether extra usage is off, so it is held to the 98% cap;
             when only that cap would skip the key, a turn reads it as before. Older, missing or unusable (no status or weekly
             use, or a reset time already passed): the Haiku turn below, as before.
           - No reading at all (secret unset, network error, refused): the plan keys behave exactly as before.
@@ -1079,13 +1096,24 @@ jobs:
 
           The next key runs when one ends on a usage limit, a credit or sign-in failure, or with no turns.
           Any other failure stops the chain, so a broken prompt never spends every key.
+          A usage limit is any of the plan's real limit messages, also met partway through a run: weekly, 5-hour, session or one
+          model's own (Fable, Opus), each wording in scripts/accounts/limit_messages.json `limit.claude` (a test reads that file),
+          or a result with API status 429. The next key runs the whole command again from the start, in a new session (a full
+          rerun; nothing of the stopped run is carried over), and its result is the one the caller reads. Old-Way: until
+          2026-12-02 (record usage-and-accounts dcf21ce4) FALL_BACK knew only "hit your limit" and "limit reached", so a review
+          that met a weekly, 5-hour, session, Fable or Opus limit partway ended as "Could not review" instead of moving on.
 
-          Change the order with CLAUDE_KEY_CHAIN (comma list; repository or organisation variable). An
+          Change the order with CLAUDE_KEY_CHAIN (comma list; repository or organisation variable). A chain that puts a plan key
+          before an API key, or has no API key, runs as set but prints `::warning::key-chain: ...` first (order_warning,
+          2026-11-30; API credits go first, record usage-and-accounts c4a59991). An
           entry is a name above, or `name:ENV_VAR:plan|api[:room]` for a new account. `:room` is still accepted but changes
           nothing: a plan entry always gets the room check, and an api entry never does (an API key has no plan meter, it bills
           Console credit). The workflow must then pass ENV_VAR as an env line. KEY_ROOM_CAP (default 1.0, since 2026-11-18) is
           the meter share at which a `room` key is skipped. A key whose meter does not say extra usage is off (overageStatus
-          rejected) keeps EXTRA_ON_CAP (97%): past its limit it could bill extra usage.
+          rejected) keeps EXTRA_ON_CAP (98%): past its limit it could bill extra usage, so it gets the account rule's ceiling for
+          extra usage on (scripts/accounts/route.py EXTRA_CEILING: a run sees its usage only after each response, so 2 points stay
+          free). Old-Way: until 2026-12-02 (record usage-and-accounts dcf21ce4) 97%, the chain's first flat cap (2026-10-25)
+          kept on 2026-11-18 for these keys: one point under that ceiling, a margin with no reason of its own.
           A key that ends on a limit partway may leave half-made work: run(before_retry=) lets the caller undo it before the next
           key runs (the fix agents restore their worktree).
 
@@ -1142,7 +1170,7 @@ jobs:
               "console": {"env": "ANTHROPIC_API_KEY_CONSOLE", "kind": "api", "check": ""},
           }
           # API keys first (Narathip, 2026-11-24: "ok change it to api keys first"): API credit can be spent only through an API
-          # key and is lost at the end of each month, while plan usage serves every other job. Personal's key is the last API key.
+          # key and is lost at the end of each month, while plan usage serves every other job. Personal's key has no special place (2026-11-30).
           DEFAULT_CHAIN = (",".join(f"console-{n}" for n in CONSOLE_ORGS) + ",console-work,console,"
                            + "team,work,hello-team,hello-ultra,nueydaddy,agents-team,agents-ultra,"
                            "routines-team,routines-ultra,test-team,test-ultra,maintenance-team,maintenance-ultra,"
@@ -1152,7 +1180,9 @@ jobs:
                       "CLAUDE_CODE_OAUTH_TOKEN_HELLO_TEAM", "CLAUDE_CODE_OAUTH_TOKEN_HELLO_ULTRA", "CLAUDE_CODE_OAUTH_TOKEN_NUEYDADDY",
                       "CLAUDE_CODE_OAUTH_TOKEN_AGENTS_TEAM", "CLAUDE_CODE_OAUTH_TOKEN_AGENTS_ULTRA", "ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY_CONSOLE", "ANTHROPIC_API_KEY_CONSOLE_WORK", "ANTHROPIC_AUTH_TOKEN"}
           KEY_VARS |= {e["env"] for e in KEYS.values()}  # every Console key slot and every plan key added 2026-11-24
-          FALL_BACK = re.compile(r"usage limit|hit your limit|limit reached|limit will reset|quota|rate.?limit|credit balance"
+          # "hit your ... limit" with any words between (2026-12-02, record usage-and-accounts dcf21ce4): "hit your weekly limit",
+          # "5-hour", "session", "Fable", "weekly Fable", "Opus". Old-Way: "hit your limit" only.
+          FALL_BACK = re.compile(r"usage limit|hit your (?:[\w.]+[ -])*limit|limit reached|limit will reset|quota|rate.?limit|credit balance"
                                  r"|\b40[13]\b|unauthori[sz]ed|authenticat|oauth|invalid (api key|token|bearer|x-api-key)"
                                  r"|token (has )?expired|/login|not logged in|forbidden|billing", re.I)
           METER_PROMPT = "Reply with the single word ok."
@@ -1171,7 +1201,9 @@ jobs:
           PRICES = {"opus": (4, 20, 0.20, 5), "fable": (10, 50, 0.25, 12.5), "sonnet": (2, 10, 0.20, 2.5),
                     "haiku": (0.10, 0.50, 0.01, 0.125)}
           TOKEN_FIELDS = ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")
-          EXTRA_ON_CAP = 0.97               # the cap of a plan key whose meter does not say extra usage is off
+          # The cap of a plan key whose meter does not say extra usage is off: the ceiling for extra usage on (route.py
+          # EXTRA_CEILING), never above it. Old-Way: 0.97 until 2026-12-02 (record usage-and-accounts dcf21ce4).
+          EXTRA_ON_CAP = 0.98
           ACCOUNTS = {"team": "team", "work": "work", "hello-team": "hello-team", "hello-ultra": "hello-ultra",
                       "nueydaddy": "nueydaddy", "agents-team": "agents-team", "agents-ultra": "agents-ultra",
                       "routines-team": "routines-team", "routines-ultra": "routines-ultra", "test-team": "test-team",
@@ -1226,6 +1258,27 @@ jobs:
                   else:
                       raise ValueError(f"unknown key {raw!r} in CLAUDE_KEY_CHAIN (known: {', '.join(KEYS)})")
               return out
+
+
+          def order_warning(entries: list) -> str:
+              """'' when the API keys come before every plan key (the default order), else one line saying what is wrong with a
+              CLAUDE_KEY_CHAIN that puts a plan first, or that has no API key at all. Narathip, 2026-11-24 (record
+              usage-and-accounts c4a59991): wherever a Claude run can be paid by API credits or a plan, API credits first, so a
+              repository variable that undoes the default order is told at run time, not only found by scripts/credits-first-check
+              (which reads only a chain written out in code)."""
+              kinds = [e["kind"] for e in entries]
+              if "plan" not in kinds:
+                  return ""
+              plan = entries[kinds.index("plan")]["name"]
+              if "api" not in kinds:
+                  return (f"CLAUDE_KEY_CHAIN has no API key, so plan key {plan} runs and the monthly API credits are never used; "
+                          "API credits go first (put console-* keys before the plan keys, or unset CLAUDE_KEY_CHAIN for the default order)")
+              late = [e["name"] for e in entries[kinds.index("plan") + 1:] if e["kind"] == "api"]
+              if late:  # any API key after the first plan key, also one in a chain that starts with API keys
+                  api = late[0]
+                  return (f"CLAUDE_KEY_CHAIN puts plan key {plan} before API key {api}; API credits go first "
+                          "(put console-* keys before the plan keys, or unset CLAUDE_KEY_CHAIN for the default order)")
+              return ""
 
 
           def read_meter(token: str, claude: str = "claude", runner=subprocess.run, environ=None) -> dict:
@@ -1363,10 +1416,13 @@ jobs:
 
 
           def should_fall_back(res: dict) -> bool:
-              """True when a run ended on a usage limit, a credit or a sign-in failure, so the next key may work."""
+              """True when a run ended on a usage limit, a credit or a sign-in failure, so the next key may work. A plan's limit
+              met partway ends the CLI's result with is_error, api_error_status 429 and the limit message as `result`; the 429
+              alone also counts (2026-12-02), so a wording not seen yet still moves on."""
               if not isinstance(res, dict) or res.get("structured_output") or not res.get("is_error"):
                   return False
-              return bool(FALL_BACK.search(str(res.get("result") or res.get("subtype") or ""))) or not res.get("num_turns")
+              return (bool(FALL_BACK.search(str(res.get("result") or res.get("subtype") or ""))) or not res.get("num_turns")
+                      or res.get("api_error_status") == 429)
 
 
           # A copy of scripts/accounts/api_credits.py HOST_PREFIXES and HOST_NAMES (this file is fetched alone in GitHub Actions;
@@ -1447,7 +1503,14 @@ jobs:
                   "model_usage": {m: {k: v for k, v in x.items() if isinstance(v, (int, float))} for m, x in mu.items()},
                   **tok, "cost_reported_usd": round(cost, 6) if isinstance(cost, (int, float)) else None,
                   "cost_priced_usd": priced(mu), "turns": res.get("num_turns"), "duration_ms": res.get("duration_ms"),
-                  "is_error": bool(res.get("is_error")), "subtype": str(res.get("subtype") or "")[:40] or None,
+                  "is_error": bool(res.get("is_error")),
+                  # the credit ledger's evidence (2026-11-30, credits-first build; mac_usage.row has the same): the proven credit
+                  # refusal (final result is_error, api_error_status 400, "Credit balance is too low") is credit_balance, a key
+                  # refused with HTTP 401 or 403 auth_error; credit_ledger.sql counts only these, never any error at no cost
+                  "subtype": ("credit_balance" if res.get("is_error") and res.get("api_error_status") == 400
+                              and re.search(r"credit balance (is )?too low", str(res.get("result") or ""), re.I)
+                              else "auth_error" if res.get("is_error") and res.get("api_error_status") in (401, 403)
+                              else str(res.get("subtype") or "")[:40] or None),
                   "tried": [t.split(":")[0][:40] for t in tried][:20] + [entry["name"][:40]],
               }
 
@@ -1510,6 +1573,9 @@ jobs:
               cap = float(environ.get("KEY_ROOM_CAP") or 1.0)
               tried, res, fetched = [], None, []
               entries = chain(environ, notes=tried)
+              warned = order_warning(entries)
+              if warned:
+                  say(f"::warning::key-chain: {warned}")
 
               def shared(e):
                   if not fetched:
@@ -1528,7 +1594,7 @@ jobs:
                       age = f"{(clock - s['at']) / 60:.0f} min old" if s else ""
                       why = None
                       if shared_usable(s, clock, SHARED_MAX_S):
-                          # a shared reading never says extra usage is off, so the 97% cap; when only that cap would skip the
+                          # a shared reading never says extra usage is off, so the 98% cap; when only that cap would skip the
                           # key, a turn reads its real setting, as before
                           first = room_reason(s, min(cap, EXTRA_ON_CAP))
                           if not first or room_reason(s, cap):
@@ -1577,6 +1643,9 @@ jobs:
                             f"{'' if os.environ.get(e['env']) else ' - not set'}")
                   for n in notes:
                       print(n)
+                  warned = order_warning(chain())
+                  if warned:
+                      print(f"::warning::key-chain: {warned}")
                   return 0
               if argv[:1] != ["run"] or "--" not in argv:
                   print(__doc__)
