@@ -5,9 +5,11 @@ One script: the CI job (--mode ci) and the git pre-push hook (--mode pre-push).
 --mode pre-push-setup is Cursor's beforeShellExecution hook (2026-12-01): it makes
 a clone's pushes run that pre-push, as Claude Code's SessionStart hook does.
 --mode stop is the manual readiness probe (the Claude Code and Codex Stop hooks
-were retired 2026-11-18, Cursor's on 2026-12-01). It collects the diff,
-runs an exact regex secret scan in code, asks Jev a few narrow yes/no (Noul)
-questions about the change, and turns the probabilities into a verdict:
+were retired 2026-11-18, Cursor's on 2026-12-01). --mode key-check (0.1.17,
+2026-12-04) prints one JSON line saying whether a key is ready, with no review.
+A review collects the diff, runs an exact regex secret scan in code, asks Jev a
+few narrow yes/no (Noul) questions about the change, and turns the
+probabilities into a verdict:
 
   fail  a BLOCK question >= BLOCK_T, or the regex found a secret
   warn  a WARN question >= WARN_T, or a BLOCK question in [WARN_T, BLOCK_T)
@@ -20,7 +22,7 @@ a copy in .jev/jev_gate.py that install.py keeps up to date.
 """
 from __future__ import annotations
 
-VERSION = "0.1.16"
+VERSION = "0.1.17"
 
 import argparse
 import concurrent.futures
@@ -892,8 +894,6 @@ def valid_key(key):
             and key.isascii() and all(32 < ord(c) < 127 for c in key))
 
 
-KEYCHAIN_SERVICE = "TypeSafe API Key"
-
 STOP_ALERT = " Tell Narathip by iMessage once (critical-blocker workflow) and stop; do not push."
 # Claude Code cloud adds the Authorization header for api.typesafe.ai itself (a "network
 # secret"); the session never sees the value. This marker means "send no header of our own".
@@ -910,25 +910,64 @@ def is_macos():
 
 
 KEYCHAIN_LOCKED = "keychain-locked"
-# `security` exits 36 when the login Keychain cannot be read without user interaction: it is
-# locked, as it is in a session started over SSH. 44 means the item is missing.
-KEYCHAIN_LOCKED_EXIT = 36
-KEYCHAIN_STATE = {"locked": False}
+# One read of the Jev key's Keychain copy (0.1.17, 2026-12-04, Narathip: "if we cant use keychain through ssh, why do
+# we allow the agents to go through it and hit the wall?"): typesafe_key.keychain_lookup, which jev-key and
+# with-typesafe-key.py use too. macOS never lets an SSH login read the login Keychain (`security` exit 36); the
+# lookup then gets the key through the Mac's logged-in session (login_session.py, a one-shot job there). This file
+# has no Keychain read of its own: on a Mac, with no TYPESAFE_API_KEY in the environment, it loads typesafe_key.py by
+# path: the machine's install first (`jev-key install`), then the copy install.py puts beside this file in every
+# other repository (.jev/typesafe_key.py), then nuey-skills' own. So the gate brings its lookup with it, and a Mac
+# without the install still reads the key (a desktop login directly; an SSH login when the 1Password helper's
+# login_session.py is installed, as on every Mac). CI, cloud and Linux never load it.
+# Old-Way: until 0.1.17 the gate ran `security` itself, and a run started over SSH got no Jev review (keychain-locked)
+# unless it was given TYPESAFE_API_KEY.
+TYPESAFE_KEY_INSTALLED = ".local/share/jev-key/typesafe_key.py"   # under the home folder
+TYPESAFE_KEY_BESIDE = "typesafe_key.py"                           # beside this file: install.py's copy in .jev/
+TYPESAFE_KEY_IN_REPO = "scripts/typesafe-key/typesafe_key.py"     # under nuey-skills' root
+TYPESAFE_KEY_MISSING = "typesafe-key-not-found"
+# A lookup that ends with no key for a reason that is not the key -> its credential source. Each behaves like
+# keychain-locked since 0.1.8: never "rejected", never the revoked legacy file, a block only where a review is required.
+KEYCHAIN_UNAVAILABLE = {"locked": KEYCHAIN_LOCKED, "slow": "keychain-slow", "failed": "keychain-failed",
+                        "unrouted": "keychain-unrouted"}
+KEYCHAIN_STATE = {"unavailable": "", "read_through": None}   # read_through: 'direct' or 'session', never the value
+NOT_REJECTED = " The key was not tested and is not rejected; do not replace it."
+# Said as a fact, never as a step: over SSH the key is not piped to a Mac that holds it (reach-other-mac).
+ENVIRONMENT_WORKS = (" A run that already has TYPESAFE_API_KEY in its environment reads no Keychain; do not send "
+                     "the key over SSH to get there.")
 KEYCHAIN_LOCKED_MESSAGE = (
-    "jev-gate: this Mac's Keychain is locked in this session (normal for a run started over SSH), so the Jev "
-    "key was not read. The key was not tested and is not rejected; do not replace it. Start the run in the "
-    "desktop session, or give it TYPESAFE_API_KEY in its environment when it starts (lesson "
-    "2026-10-23-a-run-sent-over-ssh-must-carry-every-key-its-hooks-need).")
+    "jev-gate: neither this login nor this Mac's logged-in session could read the Keychain (nobody is logged in at "
+    "the Mac, or its Keychain is locked there), so the Jev key was not read." + NOT_REJECTED +
+    " It works once someone has logged in at the Mac, there or through Screen Sharing." + ENVIRONMENT_WORKS)
+UNAVAILABLE_MESSAGES = {
+    KEYCHAIN_LOCKED: KEYCHAIN_LOCKED_MESSAGE,
+    "keychain-slow": ("jev-gate: this Mac's logged-in session did not answer the Jev key read in time." +
+                      NOT_REJECTED + " Run it again." + ENVIRONMENT_WORKS),
+    "keychain-failed": ("jev-gate: the Jev key read failed in this Mac's logged-in session for a reason other than a "
+                        "locked Keychain." + NOT_REJECTED + " The reason is in "
+                        "~/.local/state/jev-key/session-read/reads.log on this Mac." + ENVIRONMENT_WORKS),
+    "keychain-unrouted": ("jev-gate: this login cannot read the Keychain and this Mac lacks an installed part to pass "
+                          "the read to its logged-in session: login_session.py or the Jev key lookup." +
+                          NOT_REJECTED + " Run `jev-key install` and "
+                          ".agents/skills/1password-agent-access/scripts/install_local.py from nuey-skills main "
+                          "(neither changes this repository)."),
+    # The fix named first changes no repository. A repository's own gate files are brought up to date only through a
+    # pull request (rollout.py lands it with agent-merge), never by running install.py on it by hand.
+    TYPESAFE_KEY_MISSING: ("jev-gate: no typesafe_key.py (the one Jev key lookup) was found on this Mac or beside the "
+                           "gate, so the Keychain copy was not read." + NOT_REJECTED + " Run `jev-key install` from "
+                           "nuey-skills main (it changes no repository). To put the lookup beside this repository's "
+                           "gate, use `python3 scripts/jev-gate/rollout.py <repository> --message-file MSG` there, "
+                           "which lands it through a pull request."),
+}
 
 
 def key_setup_message(credential_source, failure_kind):
     """One line naming where the key is missing or rejected and the fix. Never the value.
 
     A missing or rejected key blocks everywhere (Narathip, 2026-10-18), so a key that
-    silently stops working cannot hide behind autonomous work. A Keychain that is locked in
-    this session is not a key problem and never says "rejected" (2026-11-01)."""
-    if credential_source == KEYCHAIN_LOCKED:
-        return KEYCHAIN_LOCKED_MESSAGE
+    silently stops working cannot hide behind autonomous work. A Keychain that cannot be read
+    is not a key problem and never says "rejected" (2026-11-01; every such case since 0.1.17)."""
+    if credential_source in UNAVAILABLE_MESSAGES:
+        return UNAVAILABLE_MESSAGES[credential_source]
     rejected = failure_kind in ("credential_rejected", "legacy_source_revoked")
     if credential_source == NETWORK_SECRET:
         return ("jev-gate: Jev key missing or rejected in this Claude Code cloud environment: add or "
@@ -948,28 +987,54 @@ def key_setup_message(credential_source, failure_kind):
             "(Cursor cloud agent secrets, Codex cloud environment secrets, Hermes Cloud).")
 
 
-def keychain_key():
-    """Fast local copy kept by jev-key in the login Keychain; never printed.
+def typesafe_key_module():
+    """typesafe_key.py, the one Jev key lookup, loaded by path (this file runs alone, under `python -I` too): the
+    machine's install, else the copy beside this file (install.py puts one in another repository's .jev/), else
+    nuey-skills' own, its root worked out from this file's place (scripts/jev-gate/ or .jev/). None when none
+    loads or knows keychain_lookup (an install from before 0.1.17 is passed over for the next place)."""
+    import importlib.util
+    here = Path(__file__).resolve().parent
+    root = here.parent if here.name == ".jev" else here.parent.parent
+    for path in (Path.home() / TYPESAFE_KEY_INSTALLED, here / TYPESAFE_KEY_BESIDE, root / TYPESAFE_KEY_IN_REPO):
+        try:
+            spec = importlib.util.spec_from_file_location("_jev_typesafe_key", path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+        except Exception:  # missing, unreadable or broken: try the next place
+            continue
+        if callable(getattr(module, "keychain_lookup", None)):
+            return module
+    return None
 
-    When the copy is missing, ask jev-key to restore it from 1Password once. A locked Keychain
-    sets KEYCHAIN_STATE["locked"]; healing cannot help then, since it writes to the same Keychain."""
-    KEYCHAIN_STATE["locked"] = False
+
+def keychain_key():
+    """The copy jev-key keeps in this Mac's login Keychain, read through typesafe_key.keychain_lookup (an SSH login
+    gets it through the logged-in session); never printed. Sets KEYCHAIN_STATE["read_through"] when a key was read.
+
+    When the copy is missing, ask jev-key to restore it from 1Password once, then look again. A lookup that cannot
+    read (KEYCHAIN_UNAVAILABLE), or no typesafe_key.py, sets KEYCHAIN_STATE["unavailable"]; a heal cannot help then."""
+    KEYCHAIN_STATE.update(unavailable="", read_through=None)
     if os.environ.get("TYPESAFE_KEYCHAIN", "on") == "off" or sys.platform != "darwin":
+        return ""
+    lookup = typesafe_key_module()
+    if lookup is None:
+        KEYCHAIN_STATE["unavailable"] = TYPESAFE_KEY_MISSING
         return ""
     helper = Path.home() / ".local/bin/jev-key"
     for attempt in (0, 1):
         try:
-            found = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", KEYCHAIN_SERVICE,
-                                    "-a", "TYPESAFE_API_KEY", "-w"], capture_output=True, text=True, timeout=10)
-        except (OSError, subprocess.TimeoutExpired):
+            key, state = lookup.keychain_lookup(timeout=10)
+        except Exception:  # it fails open by design; a raise is a bug there: say so, never the legacy file
+            key, state = "", "failed"
+        if state in ("direct", "session"):
+            if not valid_key(key):
+                return ""
+            KEYCHAIN_STATE["read_through"] = state
+            return key
+        if state in KEYCHAIN_UNAVAILABLE:
+            KEYCHAIN_STATE["unavailable"] = KEYCHAIN_UNAVAILABLE[state]
             return ""
-        if found.returncode == 0:
-            key = found.stdout.strip()
-            return key if valid_key(key) else ""
-        if found.returncode == KEYCHAIN_LOCKED_EXIT:
-            KEYCHAIN_STATE["locked"] = True
-            return ""
-        if attempt or not os.access(helper, os.X_OK):
+        if state != "missing" or attempt or not os.access(helper, os.X_OK):
             return ""
         try:
             subprocess.run([str(helper), "heal"], capture_output=True, timeout=60)
@@ -1022,6 +1087,7 @@ def load_credential():
     """Environment wins, including explicit invalid/empty values; no silent fallback.
     Then the Keychain copy (jev-key, Mac) or the key file (jev-key, Linux); then the legacy
     file unless marked revoked, only where jev-key is not installed."""
+    KEYCHAIN_STATE.update(unavailable="", read_through=None)
     policy = os.environ.get("TYPESAFE_KEY_SOURCE", "auto")
     if policy not in ("auto", "environment"):
         return "", "invalid-policy"
@@ -1033,8 +1099,8 @@ def load_credential():
     key = keychain_key()
     if key:
         return key, "keychain"
-    if KEYCHAIN_STATE["locked"]:
-        return "", KEYCHAIN_LOCKED  # never fall through to the revoked file and call it "rejected"
+    if KEYCHAIN_STATE["unavailable"]:
+        return "", KEYCHAIN_STATE["unavailable"]  # never fall through to the revoked file and call it "rejected"
     key, source = linux_file_key()
     if source:
         return key, source
@@ -1063,6 +1129,23 @@ def load_credential():
 
 def load_key():
     return load_credential()[0]
+
+
+def read_through(credential_source):
+    """How the Keychain copy was read ('direct' or 'session') for a key from the Keychain, else None."""
+    return KEYCHAIN_STATE["read_through"] if credential_source == "keychain" else None
+
+
+def key_check():
+    """--mode key-check (0.1.17): load the key as a review would, with no network call and no review, and print one
+    JSON line, never the value. Exit 0 when a key was loaded, else 1. The 6-hourly replay runs it on each Mac over
+    SSH, so keep the shape."""
+    key, source = load_credential()
+    if not key and claude_cloud():
+        key, source = NETWORK_SECRET, NETWORK_SECRET  # as run(): the platform adds the header
+    print(json.dumps({"credential_ready": bool(key), "credential_source": source,
+                      "read_through": read_through(source)}))
+    return 0 if key else 1
 
 
 def question_payload(qid):
@@ -1534,6 +1617,7 @@ def write_log(rec, mode):
         "model_verified": rec["model_verified"], "review_status": rec["review_status"],
         "review_requirement": rec["review_requirement"], "review_enforcement": rec["review_enforcement"],
         "unchecked_chunks": rec["unchecked_chunks"], "truncated_files": rec.get("truncated_files", 0),
+        "key_read_through": rec.get("key_read_through"),
     }
     if mode == "ci":
         path = Path(os.environ.get("GITHUB_WORKSPACE") or os.getcwd()) / "jev-gate-log.jsonl"
@@ -1579,8 +1663,9 @@ def record_model_health(rec, repo):
 
 def parse_args(argv):
     ap = argparse.ArgumentParser(description="Jev pass/fail check for code changes.")
-    ap.add_argument("--mode", choices=["ci", "pre-push", "stop", "pre-push-setup"], required=True,
-                    help="pre-push-setup: Cursor beforeShellExecution; makes this clone's pushes run the Jev pre-push")
+    ap.add_argument("--mode", choices=["ci", "pre-push", "stop", "pre-push-setup", "key-check"], required=True,
+                    help="pre-push-setup: Cursor beforeShellExecution; makes this clone's pushes run the Jev pre-push. "
+                         "key-check: one JSON line, is a key ready (no network call, no review)")
     ap.add_argument("--base", help="base ref (ci: required; others: override the default)")
     ap.add_argument("--task", help="what the change is meant to do")
     ap.add_argument("--profile", choices=sorted(PROFILES), help="default: .jev/config.json, else code")
@@ -1614,6 +1699,8 @@ def main(argv=None):
             print(f"jev-gate: pre-push setup error ({type(exc).__name__}); command allowed.", file=sys.stderr)
             print(json.dumps(ALLOW))
             return 0
+    if args.mode == "key-check":
+        return key_check()
     try:
         return run(args)
     except Exception as exc:  # required review must not turn a crash into permission
@@ -1737,14 +1824,15 @@ def run(args):
                    data_paths=data_paths_for(repo, base, mode, stdin_text),
                    cache_file=cache_path(repo) if mode != "ci" and not (network_secret or args.no_cache or args.require_model or args.require_review) else None)
     override = find_override(log)
-    rec.update(credential_source=credential_source, repo=name, head=(git_try(repo, "rev-parse", "HEAD") or "").strip(), mode=mode,
+    rec.update(credential_source=credential_source, key_read_through=read_through(credential_source),
+               repo=name, head=(git_try(repo, "rev-parse", "HEAD") or "").strip(), mode=mode,
                version=VERSION, latency_ms=int((time.monotonic() - started) * 1000),
                overridden=bool(override and rec["verdict"] == "fail"),
                override_reason=override if rec["verdict"] == "fail" else "")
 
     if credential_source == "revoked-legacy-file":
         rec.update(failure_kind="legacy_source_revoked", replacement_needed=True)
-    elif credential_source == KEYCHAIN_LOCKED:
+    elif credential_source in UNAVAILABLE_MESSAGES:
         rec.update(failure_kind="credential_unavailable", replacement_needed=False)
     model_required = ((args.require_model or (args.require_review and rec["jev_status"] != "empty"))
                       and not rec["model_verified"])
@@ -1781,7 +1869,7 @@ def run(args):
             print(human_report(rec, full=False, hints=fix_hints(repo)), file=sys.stderr)
         if blocked:
             reason = (repeat_line if repeat else
-                      setup_msg if setup_block and not real_fail and credential_source == KEYCHAIN_LOCKED else
+                      setup_msg if setup_block and not real_fail and credential_source in UNAVAILABLE_MESSAGES else
                       setup_msg + STOP_ALERT if setup_block and not real_fail else
                       "TypeSafe credential replacement is required; Jev review is incomplete."
                       if replacement else
