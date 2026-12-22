@@ -61,7 +61,7 @@ def git(*args, check=True) -> str:
 
 
 def alert(type_: str, what: str, means: str = "", do: str = "", link: str = ""):
-    """One iMessage in the standard shape (imessage-writing skill, Narathip 2026-10-18):
+    """One iMessage in the standard shape (writing skill, IMESSAGE.md, Narathip 2026-10-18):
     type broken|fixed|needs-you, the point first, what it means, one action, a link."""
     key = os.environ.get("ALERT_KEY")
     print(f"ALERT: {type_}: {what} | {means} | {do} | {link}")
@@ -364,8 +364,11 @@ def main(argv=None) -> int:
                     alert("broken", f"A nightly change broke {NAME} and was undone",
                           "The live version is back to before.", "Nothing to do.", url)
                 else:
-                    alert("needs-you", f"A nightly change broke {NAME} and the undo failed",
-                          "The live site may show errors now.", "Check the live site now.", url2)
+                    # the first line is the need (4 Dec 2026, decision a22642e7).
+                    # Old-Way: "A nightly change broke <name> and the undo failed"
+                    alert("needs-you", f"{NAME} needs you to check its live site now",
+                          "A nightly change broke it and the undo failed, so the live site may show errors.",
+                          "Check the live site now.", url2)
         for wf in cfg.get("dispatch_after_merge", []):
             ok, url = dispatch_and_wait(wf, base_branch)
             entry.setdefault("after_merge", []).append({"workflow": wf, "ok": ok, "url": url})
