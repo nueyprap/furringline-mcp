@@ -34,6 +34,13 @@ from the index (the version being committed), the push and CI scans from the com
 download runs) into a private temp folder and runs `trufflehog filesystem` on it: `trufflehog git` has
 no staged option. The temp folder is removed afterwards.
 
+Where it works (2026-12-20): never in the caller's TMPDIR or /tmp, which a worker's quota can fill while df still
+shows room. Each scan makes one folder of its own under `<git common dir>/secret-scan-tmp/` (SECRET_SCAN_TMPDIR names
+another base), holds the staged copies and the shape-check values there, gives it to TruffleHog as its TMPDIR (for
+the clone `trufflehog git` makes) and removes it when the scan ends, also on a failure. The next scan removes a
+folder older than a day that a killed scan left. A scan that fails for want of room says so in plain words, with the
+folder and its free space (exit 2).
+
 TruffleHog's word filter is off (results filtered_unverified, 2026-11-18): it dropped an unconfirmed match whose
 text holds an English word, for every key type. Every scan also runs our own check for the exact shapes of GitHub's
 tokens (GITHUB_TOKEN_PATTERN, 2026-11-17): a token TruffleHog did not report goes back to TruffleHog alone, so its
@@ -45,6 +52,8 @@ Standard library only; Python 3.9+.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import errno
 import hashlib
 import http.client
 import json
@@ -53,11 +62,17 @@ import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
+
+try:
+    import fcntl
+except ImportError:   # Windows: no locks; the sweep then goes by age alone
+    fcntl = None
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -104,6 +119,240 @@ VERSION_STAMP = ".version-checked"  # next to our pinned binary: "<size> <mtime_
 
 def say(msg):
     print(f"{NAME}: {msg}", file=sys.stderr)
+
+
+# --------------------------------------------------------------------------- work folder (2026-12-20)
+# On 2026-12-20 the XPS's /tmp (a tmpfs with a per-user quota) was full of reviewers' probe folders and a push scan
+# failed: TruffleHog's clone got "Disk quota exceeded" while df still showed 2.2 GB free. So the scan works on the
+# repo's own disk, in a folder made for the run, and never chooses a folder by its free space (a quota hides there).
+
+WORK_BASE_ENV = "SECRET_SCAN_TMPDIR"   # another base folder for the run folders
+WORK_BASE_NAME = "secret-scan-tmp"     # default base: <git common dir>/secret-scan-tmp
+WORK_PREFIX = "secret-scan-run-"       # only folders with this name are ever swept, also in a shared base
+WORK_STALE = 24 * 3600                 # a run folder this old (seconds) was left by a killed scan
+WORK_MARK = ".secret-scan-run"         # made in every run folder; the sweep removes only folders holding it
+# glibc's and Go's wordings (Go's are lower case) and macOS's "Disc quota exceeded"; matched in any case
+NO_ROOM_TEXT = ("no space left on device", "disk quota exceeded", "disc quota exceeded")
+NO_ROOM_ERRNO = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
+_work = None   # this scan's own folder while work_folder() holds it, else None (the tempfile default)
+
+
+def _size(n):
+    if n >= 10 ** 9:
+        return f"{n / 10 ** 9:.1f} GB"
+    if n >= 10 ** 6:
+        return f"{n // 10 ** 6} MB"
+    return f"{n // 1000} KB"
+
+
+def free_space(folder):
+    """The free space in folder (or its nearest existing parent) as "120 MB", or "unknown space"."""
+    path = os.path.abspath(folder)
+    while not os.path.isdir(path) and os.path.dirname(path) != path:
+        path = os.path.dirname(path)
+    try:
+        return _size(shutil.disk_usage(path).free)
+    except OSError:
+        return "unknown space"
+
+
+class NoRoom(RuntimeError):
+    """The scan could not run for want of room in its work folder (the disk or its quota is full)."""
+
+    def __init__(self, folder=None, env=WORK_BASE_ENV):
+        super().__init__("no room")
+        self.folder, self.env = folder, env
+
+    def __str__(self):
+        folder = self.folder or tempfile.gettempdir()
+        return (f"no room to work in {folder} ({free_space(folder)} free there; the disk or its quota is full). "
+                f"Set {self.env} to a folder on a disk with room and run again, or free space on that disk (disk-budget "
+                f"skill); never delete another run's folders.")
+
+
+def no_room_in(stderr):
+    """True when TruffleHog's log says it had no room: the words in the msg or error field of a JSON record, or in a
+    plain line such as git's "fatal: write error: ...", in any case."""
+    for line in (stderr or "").splitlines():
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            rec = None
+        texts = [rec.get("msg"), rec.get("error")] if isinstance(rec, dict) else [line]
+        if any(t in str(x).lower() for x in texts if x is not None for t in NO_ROOM_TEXT):
+            return True
+    return False
+
+
+def raise_if_timed_out_for_room(exc):
+    """NoRoom when a TruffleHog run that timed out had logged that it had no room before it was stopped (the log
+    subprocess.run kept on the timeout is bytes)."""
+    err = exc.stderr
+    if isinstance(err, bytes):
+        err = err.decode("utf-8", "replace")
+    if no_room_in(err):
+        raise NoRoom() from exc
+
+
+def raise_if_no_room(out):
+    """NoRoom when TruffleHog's log says it had no room, whatever its exit code: checked before any other test of
+    the run (a failure, a logged error, results it could not read, a scan that read nothing)."""
+    if no_room_in(out.stderr):
+        raise NoRoom()
+
+
+def tool_env():
+    """The environment for a TruffleHog run: TMPDIR is this scan's folder (Go's os.TempDir reads it)."""
+    return dict(os.environ, TMPDIR=_work) if _work else None
+
+
+def work_base(repo):
+    base = os.environ.get(WORK_BASE_ENV)
+    if base:
+        return os.path.abspath(os.path.expanduser(base))
+    # Popen, like export_blobs: tests that stand in for TruffleHog replace subprocess.run alone
+    # bytes: text mode would turn a carriage return in the path into a newline
+    proc = subprocess.Popen(["git", "-C", str(repo), "rev-parse", "--git-common-dir"], stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE)
+    out, err = proc.communicate()
+    if proc.returncode != 0:
+        raise RuntimeError(f"git rev-parse --git-common-dir failed: {err.decode(errors='replace').strip()[:300]}")
+    out = os.fsdecode(out[:-1] if out.endswith(b"\n") else out)   # only git's newline: a path may end in a space
+    return str((Path(repo) / out).resolve() / WORK_BASE_NAME)
+
+
+def lock_run(path):
+    """Take the lock a live scan holds on its run folder for as long as it runs: an open descriptor of the folder
+    with flock (released when the scan ends or its process dies). None when it is held by another scan; True where
+    there are no locks. The descriptor is not passed to child processes (Python opens it close-on-exec)."""
+    if fcntl is None:
+        return True
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def unlock_run(lock):
+    if lock is not None and lock is not True:
+        os.close(lock)
+
+
+def _writable(path):
+    with contextlib.suppress(OSError):
+        if not os.path.islink(path):
+            os.chmod(path, stat.S_IMODE(os.lstat(path).st_mode) | stat.S_IRWXU)
+
+
+def remove_run(path):
+    """Remove a run folder (at the scan's end and in the sweep), its WORK_MARK last: a scan killed while removing it
+    leaves a folder the next sweep still knows as its own. What rmtree leaves (a folder without write or enter
+    right) is made writable and tried again, as testplan.remove_scratch does."""
+    def rest():
+        try:
+            return [n for n in os.listdir(path) if n != WORK_MARK]
+        except OSError:
+            return None
+
+    def clear():
+        for name in rest() or ():
+            p = os.path.join(path, name)
+            if os.path.isdir(p) and not os.path.islink(p):
+                shutil.rmtree(p, ignore_errors=True)
+            else:
+                with contextlib.suppress(OSError):
+                    os.unlink(p)
+
+    clear()
+    if rest() != []:
+        _writable(path)
+        for d, subs, _files in os.walk(path, followlinks=False):
+            for s in subs:   # before os.walk goes into it, so a folder with no read or enter right opens
+                _writable(os.path.join(d, s))
+        clear()
+    if rest() == []:
+        with contextlib.suppress(OSError):
+            os.unlink(os.path.join(path, WORK_MARK))
+        with contextlib.suppress(OSError):
+            os.rmdir(path)
+
+
+def sweep_stale(base, now=None):
+    """Remove run folders older than WORK_STALE that a killed scan left in base (never anything else: a folder
+    without the WORK_MARK a scan makes, also one named like ours in a shared SECRET_SCAN_TMPDIR, is kept unless it is
+    empty, as a scan killed before writing its mark leaves it). A folder
+    whose scan still runs (one suspended for a day, say) holds its lock, so it is kept."""
+    now = time.time() if now is None else now
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return
+    for name in names:
+        path = os.path.join(base, name)
+        try:
+            st = os.lstat(path)
+        except OSError:
+            continue
+        if name.startswith(WORK_PREFIX) and os.path.isdir(path) and not os.path.islink(path) \
+                and now - st.st_mtime > WORK_STALE:
+            lock = lock_run(path)
+            if lock is None:
+                continue
+            try:
+                if os.path.isfile(os.path.join(path, WORK_MARK)):
+                    remove_run(path)
+                else:   # a scan killed before its mark: an empty folder, removed; one holding anything is not ours
+                    with contextlib.suppress(OSError):
+                        os.rmdir(path)
+            finally:
+                unlock_run(lock)
+
+
+def make_base(base):
+    """Make the base folder. The default one, in the git common dir, gets that folder's own mode, so a repo shared
+    with a group (core.sharedRepository) lets every member make run folders there; another base is made private.
+    Each run folder is private (mkdtemp makes it 0700)."""
+    os.makedirs(base, 0o700, exist_ok=True)
+    if not os.environ.get(WORK_BASE_ENV):
+        with contextlib.suppress(OSError):   # a base another user made is theirs to set
+            mode = stat.S_IMODE(os.stat(os.path.dirname(base)).st_mode) | stat.S_IRWXU
+            if stat.S_IMODE(os.stat(base).st_mode) != mode:
+                os.chmod(base, mode)
+
+
+@contextlib.contextmanager
+def work_folder(repo):
+    """Hold a folder made for this scan under work_base(repo) as _work, and remove it when the scan ends. A failure
+    for want of room (TruffleHog said so, or errno ENOSPC or EDQUOT) becomes NoRoom naming the base folder."""
+    global _work
+    base = work_base(repo)
+    run = lock = None
+    try:
+        make_base(base)
+        sweep_stale(base)
+        run = tempfile.mkdtemp(prefix=WORK_PREFIX, dir=base)
+        open(os.path.join(run, WORK_MARK), "w").close()
+        lock = lock_run(run)
+        _work = run
+        yield run
+    except NoRoom as exc:
+        exc.folder = exc.folder or base
+        raise
+    except OSError as exc:
+        if exc.errno in NO_ROOM_ERRNO:
+            raise NoRoom(base) from exc
+        raise
+    finally:
+        _work = None
+        if run:
+            remove_run(run)
+        unlock_run(lock)
 
 
 # --------------------------------------------------------------------------- binary
@@ -227,6 +476,8 @@ def download(url, dest, headers=None, timeout=None, delays=None, sleep=time.slee
             if exc.code < 500 and exc.code not in (408, 429):
                 raise DownloadError(f"{last} for {url.split('?')[0]}") from None
         except (urllib.error.URLError, OSError, TimeoutError, http.client.HTTPException) as exc:  # a cut-off body too
+            if getattr(exc, "errno", None) in NO_ROOM_ERRNO:
+                raise   # a full disk: no retry helps; install_binary says so
             last = str(getattr(exc, "reason", "") or exc or type(exc).__name__)[:120]
     raise DownloadError(f"{last} after {tries} tries for {url.split('?')[0]}")
 
@@ -291,6 +542,15 @@ def install_binary(fetch=download):
     if not plat:
         raise RuntimeError(f"no pinned TruffleHog build for {platform.system()} {platform.machine()}")
     target_dir = install_dir()
+    try:
+        return _install_into(fetch, plat, target_dir)
+    except OSError as exc:
+        if exc.errno in NO_ROOM_ERRNO:
+            raise NoRoom(str(target_dir.parent), "SECRET_SCAN_HOME") from exc
+        raise
+
+
+def _install_into(fetch, plat, target_dir):
     target = target_dir / "trufflehog"
     target_dir.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=str(target_dir.parent), prefix=".dl-") as tmp:
@@ -505,24 +765,47 @@ def added_lines(repo, since, head):
     return total
 
 
+# TruffleHog's own clean-up of old temp files, at its start and after the scan (main.go, 3.99.7). It first lists the
+# machine's processes, which fails now and then on a busy Mac ("cannot allocate memory"); no scanned file is involved.
+# It is only logged, so the exit code stays 0 or 183, also with --fail-on-scan-errors (main.go; seen in 19 real scans).
+# Whole messages, never a part of one: "error cleaning temp artifacts for legacy JSON" is another error.
+CLEAN_UP_ERRORS = {"error cleaning temporary artifacts", "error cleaning temp artifacts"}
+
+
+def scan_output(cmd, timeout, what, skip_paths=None):
+    """The finished TruffleHog run of cmd, once it logged no error; anything else raises. When the only errors it
+    logged are its own clean-up's (CLEAN_UP_ERRORS), it runs once more and that second run alone counts.
+    Errors about files skip_paths names (logged_errors) never count, in either run."""
+    for last_try in (False, True):
+        try:
+            out = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, env=tool_env())
+        except subprocess.TimeoutExpired as exc:
+            raise_if_timed_out_for_room(exc)
+            raise RuntimeError(f"TruffleHog timed out after {timeout}s")
+        except OSError as exc:
+            if exc.errno in NO_ROOM_ERRNO:
+                raise NoRoom() from exc
+            raise RuntimeError(f"TruffleHog could not start: {exc}")
+        raise_if_no_room(out)
+        errors = logged_errors(out.stderr, skip_paths)
+        if out.returncode not in (0, FAIL_EXIT):
+            # stderr is TruffleHog's own log; show only its last error message, never stdout (results).
+            raise RuntimeError(f"TruffleHog exited {out.returncode}{': ' + errors[-1] if errors else ''}")
+        if not errors:
+            return out
+        if last_try or not CLEAN_UP_ERRORS.issuperset(errors):
+            # A file or archive it could not read is content it did not scan: never a pass (a live check that
+            # failed is not logged as an error; it is an `unknown` result instead).
+            raise RuntimeError(f"TruffleHog logged {len(errors)} scan error(s), so part of {what} was not read: "
+                               f"{errors[-1]}")
+        say("only TruffleHog's own clean-up failed; scanning once more.")
+
+
 def run_trufflehog(binary, repo, since=None, head=None, timeout=SCAN_TIMEOUT):
-    try:
-        out = subprocess.run(scan_cmd(binary, repo, since, head), capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        raise RuntimeError(f"TruffleHog timed out after {timeout}s")
-    except OSError as exc:
-        raise RuntimeError(f"TruffleHog could not start: {exc}")
-    findings = parse_findings(out.stdout, all_results=True)
     changed = changed_paths(repo, since, head) if since and head else None
-    errors = logged_errors(out.stderr, (lambda path: path not in changed) if changed is not None else None)
-    if out.returncode not in (0, FAIL_EXIT):
-        # stderr is TruffleHog's own log; show only its last error message, never stdout (results).
-        raise RuntimeError(f"TruffleHog exited {out.returncode}{': ' + errors[-1] if errors else ''}")
-    if errors:
-        # A file or archive it could not read is content it did not scan: never a pass (a live check that
-        # failed is not logged as an error; it is an `unknown` result instead).
-        raise RuntimeError(f"TruffleHog logged {len(errors)} scan error(s), so part of the range was not read: "
-                           f"{errors[-1]}")
+    out = scan_output(scan_cmd(binary, repo, since, head), timeout, "the range",
+                      (lambda path: path not in changed) if changed is not None else None)
+    findings = parse_findings(out.stdout, all_results=True)
     if out.returncode == FAIL_EXIT and not findings:
         raise RuntimeError("TruffleHog reported results that could not be read")
     # TruffleHog scans a fresh clone of the repo, so a commit no ref reaches would be read as nothing at all.
@@ -649,7 +932,7 @@ def shape_scan_commits(repo, commits, raws=None):
            "-U0", "--root", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--cc",
            "--src-prefix=a/", "--dst-prefix=b/", "--format=%x00%H"]
     found, seen = [], set()
-    with tempfile.TemporaryFile() as ids, tempfile.TemporaryFile() as err:
+    with tempfile.TemporaryFile(dir=_work) as ids, tempfile.TemporaryFile(dir=_work) as err:
         ids.write(("\n".join(commits) + "\n").encode())
         ids.seek(0)
         proc = subprocess.Popen(cmd, stdin=ids, stdout=subprocess.PIPE, stderr=err)
@@ -712,15 +995,24 @@ def shape_verdicts(binary, values, timeout=SCAN_TIMEOUT):
     and are removed after it, like the staged copies scan_staged makes (a killed process can leave it behind)."""
     if not values:
         return {}
-    with tempfile.TemporaryDirectory(prefix="secret-scan-shapes-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="secret-scan-shapes-", dir=_work) as tmp:
         folder = os.path.join(tmp, "values")
         os.mkdir(folder, 0o700)
         with open(os.path.join(folder, "values.txt"), "w", encoding="ascii") as fh:
             fh.write("".join(f"{v}\n" for v in sorted(set(values))))
         try:
-            out = subprocess.run(fs_scan_cmd(binary, folder), capture_output=True, text=True, timeout=timeout)
-        except (OSError, subprocess.SubprocessError):
+            out = subprocess.run(fs_scan_cmd(binary, folder), capture_output=True, text=True, timeout=timeout,
+                                 env=tool_env())
+        except OSError as exc:
+            if exc.errno in NO_ROOM_ERRNO:
+                raise NoRoom() from exc
             return {}
+        except subprocess.TimeoutExpired as exc:
+            raise_if_timed_out_for_room(exc)
+            return {}
+        except subprocess.SubprocessError:
+            return {}
+    raise_if_no_room(out)   # whatever its exit code, as in the primary scans
     if out.returncode not in (0, FAIL_EXIT):
         return {}
     return {f["fingerprint"]: f["status"] for f in parse_findings(out.stdout, all_results=True)
@@ -812,27 +1104,22 @@ def fs_scan_cmd(binary, folder):
 
 
 def scan_staged(binary, repo, entries, timeout=SCAN_TIMEOUT):
-    """TruffleHog filesystem mode on a private copy of the staged files. Every result counts (all_results)."""
-    with tempfile.TemporaryDirectory(prefix="secret-scan-staged-") as tmp:
+    """TruffleHog filesystem mode on a private copy of the staged files. Every result counts (all_results).
+    A caller outside main() (review.py's hand-off) gets a run folder of its own too, never its TMPDIR."""
+    with contextlib.nullcontext() if _work else work_folder(repo):
+        return _scan_staged(binary, repo, entries, timeout)
+
+
+def _scan_staged(binary, repo, entries, timeout):
+    with tempfile.TemporaryDirectory(prefix="secret-scan-staged-", dir=_work) as tmp:
         folder = os.path.join(tmp, "staged")
         os.mkdir(folder, 0o700)
         total, where = export_blobs(repo, entries, folder)
-        try:
-            out = subprocess.run(fs_scan_cmd(binary, folder), capture_output=True, text=True, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            raise RuntimeError(f"TruffleHog timed out after {timeout}s")
-        except OSError as exc:
-            raise RuntimeError(f"TruffleHog could not start: {exc}")
+        out = scan_output(fs_scan_cmd(binary, folder), timeout, "the staged files")
         findings = parse_findings(out.stdout, base_dir=folder, all_results=True)
         hits, raws = [], {}
         for rel, path in where.items():
             hits += shape_scan_file(os.path.join(folder, rel), path, raws)
-    errors = logged_errors(out.stderr)
-    if out.returncode not in (0, FAIL_EXIT):
-        raise RuntimeError(f"TruffleHog exited {out.returncode}{': ' + errors[-1] if errors else ''}")
-    if errors:
-        raise RuntimeError(f"TruffleHog logged {len(errors)} scan error(s), so part of the staged files was not "
-                           f"read: {errors[-1]}")
     if out.returncode == FAIL_EXIT and not findings:
         raise RuntimeError("TruffleHog reported results that could not be read")
     if total > 0 and scanned_bytes(out.stderr) == 0:
@@ -894,7 +1181,7 @@ HR_HEADERS = re.compile(r"\b(?:employee|staff|worker)[ _-]?(?:id|no|number|code|
                         r"citizen[ _-]?id|id[ _-]?card|tax[ _-]?id|passport|date[ _-]?of[ _-]?birth|"
                         r"payslip|บัตรประชาชน|วันเกิด|ชื่อ-?สกุล|ชื่อ-?นามสกุล", re.I)
 BANK_ACCOUNT = re.compile(r"(?<![\d-])\d{3}-\d-\d{5}-\d(?![\d-])")
-# Written the way IDs are printed (1-2345-67890-12-3, or with spaces). email-writing's keep_out.py has a looser
+# Written the way IDs are printed (1-2345-67890-12-3, or with spaces). the writing skill's keep_out.py has a looser
 # rule on purpose (free text, no check digit); this one must not trip on timestamps in data files. A bare 13-digit number is not counted:
 # about 1 in 10 random ones (millisecond timestamps) pass the check digit. A sheet of bare IDs is still caught by
 # its column names (HR_HEADERS) or payroll words.
@@ -1395,10 +1682,12 @@ def main(argv=None):
                 refused += check_files(range_files(repo, added or ()), read_allow_text(repo, head), args.github)
         if not args.staged:
             binary = ensure_binary()
-            results = scan_ranges(repo, ranges, binary)
+            with work_folder(repo):
+                results = scan_ranges(repo, ranges, binary)
     except (RuntimeError, OSError, ValueError) as exc:
         say(f"could not run: {exc}")
-        say("the scan is required; fix the cause and run again. Never --no-verify.")
+        say("the scan is required. Never --no-verify." if isinstance(exc, NoRoom)
+            else "the scan is required; fix the cause and run again. Never --no-verify.")
         if args.github:
             print(f"::error title=Secret scan::{gh_escape('could not run: ' + str(exc))}")
         return 2
