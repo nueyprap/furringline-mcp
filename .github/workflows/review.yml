@@ -1048,8 +1048,7 @@ jobs:
           itself (written by embed.py); on a Mac the one list is scripts/accounts/plans.json (claude_accounts.py, 2026-11-18).
 
           Names: an account has one name everywhere (Narathip, 25 Dec 2026), so its secrets are CLAUDE_CODE_OAUTH_TOKEN_<ACCOUNT> and
-          ANTHROPIC_API_KEY_CONSOLE_<ACCOUNT>. An entry of CLAUDE_KEY_CHAIN that still says an account's old name is read as the new
-          one (RENAMED).
+          ANTHROPIC_API_KEY_CONSOLE_<ACCOUNT>. A CLAUDE_KEY_CHAIN entry that names no key here stops the run with the names it can use.
 
           A plan token whose extra usage is on does not fail at its limit: it silently bills extra usage. So for a `room` key one
           tiny Haiku turn through Claude Code (`claude -p --output-format stream-json --verbose`, the token in
@@ -1165,9 +1164,6 @@ jobs:
           # key and is lost at the end of each month, while plan usage serves every other job. Within each kind, the rows' order;
           # personal's key has no special place (2026-11-30).
           DEFAULT_CHAIN = ",".join(sorted(KEYS, key=lambda n: KEYS[n]["kind"] != "api"))
-          # An account's old name and its new one (plans.json `renamed`, 26 Dec 2026): the shared readings and these keys take the
-          # new names at different moments, so a reading is kept under both (test_key_chain.py holds this equal to plans.json).
-          RENAMED = {"team": "narathip-team", "work": "narathip-ultra", "personal": "nueyprap-ultra", "nueydaddy": "nueydaddy-ultra"}
           KEY_VARS = {"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} | {e["env"] for e in KEYS.values()}
           # "hit your ... limit" with any words between (2026-12-02, record usage-and-accounts dcf21ce4): "hit your weekly limit",
           # "5-hour", "session", "Fable", "weekly Fable", "Opus". Old-Way: "hit your limit" only.
@@ -1217,10 +1213,10 @@ jobs:
 
 
           def is_personal_plan(raw: str, environ) -> bool:
-              """A CLAUDE_KEY_CHAIN entry for Narathip's personal plan: the old `personal` key by either name, or, in GitHub Actions, an entry
+              """A CLAUDE_KEY_CHAIN entry for Narathip's personal plan: the old `personal` key, its account nueyprap-ultra, or, in GitHub Actions, an entry
               that reads CLAUDE_CODE_OAUTH_TOKEN (the personal plan token's secret there). Never run (2026-11-19)."""
               parts = raw.split(":")
-              return parts[0] in ("personal", RENAMED["personal"]) or (parts[1:2] == [PERSONAL_ENV] and environ.get("GITHUB_ACTIONS") == "true")
+              return parts[0] in ("personal", "nueyprap-ultra") or (parts[1:2] == [PERSONAL_ENV] and environ.get("GITHUB_ACTIONS") == "true")
 
 
           def chain(environ=None, notes=None) -> list:
@@ -1230,7 +1226,6 @@ jobs:
               out = []
               names = [r.strip() for r in (environ.get("CLAUDE_KEY_CHAIN") or DEFAULT_CHAIN).split(",")]
               for raw in names:
-                  raw = RENAMED.get(raw, raw)  # a repository variable that still has an account's old name
                   if not raw:
                       continue
                   if is_extra(raw) or is_personal_plan(raw, environ):
@@ -1400,10 +1395,6 @@ jobs:
                       out[str(row["account"])] = {"credit": True, "at": epoch(row.get("at")), "week": row.get("week_used"),
                                                   "week_reset": epoch(row.get("week_reset")),
                                                   "empty_until": epoch(row.get("empty_until"))}
-              for a, b in [(h + x, h + y) for x, y in RENAMED.items() for h in ("", "credit-")]:
-                  if a in out or b in out:
-                      out.setdefault(a, out.get(b))
-                      out.setdefault(b, out.get(a))
               return out, ""
 
 
@@ -1421,7 +1412,7 @@ jobs:
               """The ledger's account for an API key of the chain: console-<x> is credit-<x>; '' for a key the ledger does not know (one added by CLAUDE_KEY_CHAIN). A test keeps this in step with
               scripts/accounts/credits.json."""
               short = key_name[len("console-"):] if key_name.startswith("console-") else ""
-              return "credit-" + RENAMED.get(short, short) if short else ""  # a chain written before 26 Dec 2026 says the old name
+              return "credit-" + short if short else ""
 
 
           def credit_used_up(reading, clock: float) -> str:
