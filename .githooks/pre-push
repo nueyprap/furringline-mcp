@@ -5,6 +5,8 @@
 # fast-forward of what the remote has, so --force, --force-with-lease, --mirror and +refspecs are
 # all refused, for every agent and person. A new branch is fine. Deleting a task branch
 # (refs/heads/<prefix>/<name>) is fine; deleting main or a lane branch is refused. Tags are not checked.
+# Deleting a cloud proof branch (claude-code/cloud-env-proof-*, codex-cloud/env-proof-*, cursor-cloud/env-proof-*) is
+# refused too (2026-12-12): its newest commit is the change markers and proofs every reader of the gate reads.
 # To bring a branch up to date: git merge origin/main (never rebase a pushed branch), then push.
 # Git gives the refs on stdin once, so they are saved and stdin is reopened for the rest of the hook.
 nfp_refs=$(mktemp "${TMPDIR:-/tmp}/no-force-push.XXXXXX") || {
@@ -16,11 +18,14 @@ if ! cat > "$nfp_refs"; then
   exit 1
 fi
 nfp_bad=""
+nfp_proof=""
 while read -r nfp_lref nfp_lsha nfp_rref nfp_rsha; do
   case "$nfp_rref" in refs/heads/*) ;; *) continue ;; esac
   case "$nfp_lsha" in
     *[!0]*) ;;
     *) case "$nfp_rref" in
+         refs/heads/claude-code/cloud-env-proof-*|refs/heads/codex-cloud/env-proof-*|refs/heads/cursor-cloud/env-proof-*)
+           nfp_proof="$nfp_proof ${nfp_rref#refs/heads/}" ;;
          refs/heads/*/*) ;;
          *) nfp_bad="$nfp_bad ${nfp_rref#refs/heads/}(delete)" ;;
        esac
@@ -31,6 +36,13 @@ while read -r nfp_lref nfp_lsha nfp_rref nfp_rsha; do
     nfp_bad="$nfp_bad ${nfp_rref#refs/heads/}"
   fi
 done < "$nfp_refs"
+if [ -n "$nfp_proof" ]; then
+  echo "no-force-push: push refused, it deletes a cloud proof branch:$nfp_proof" >&2
+  echo "  A proof branch holds the change markers and proofs the coverage gate reads; it is never deleted." >&2
+  echo "  Rule: scripts/cloud-env/README.md, The standing proof" >&2
+  rm -f "$nfp_refs"
+  exit 1
+fi
 if [ -n "$nfp_bad" ]; then
   echo "no-force-push: push refused for:$nfp_bad" >&2
   echo "  force-push is not allowed: merge origin/main into your branch instead of rebasing, then push normally." >&2
