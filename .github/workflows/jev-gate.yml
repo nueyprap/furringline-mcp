@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: read
+  actions: read   # an edit of the pull request reads the log of the run that already judged this commit
 
 concurrency:
   group: jev-gate-${{ github.event.pull_request.number }}
@@ -15,7 +16,7 @@ concurrency:
 
 jobs:
   jev:
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-2
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -29,7 +30,12 @@ jobs:
           BASE_REF: ${{ github.base_ref }}
           PR_TITLE: ${{ github.event.pull_request.title }}
           PR_BODY: ${{ github.event.pull_request.body }}
-        run: python3 .jev/jev_gate.py --mode ci --require-review --base "origin/$BASE_REF"
+          # A title or body edit (or a reopen) brings no new commit: the gate reuses the Jev answers of the run that
+          # already judged it and makes no model call (usage audit, 15 Dec 2026). The plain checks below still run.
+          EVENT_ACTION: ${{ github.event.action }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 .jev/jev_gate.py --mode ci --require-review --reuse-earlier --base "origin/$BASE_REF"
 
       # Plain text, no model (Narathip, 2026-10-28): use a Claude plan login only through Claude Code. Fails on
       # lines this pull request adds that send one by hand (scripts/plan-login-check in nuey-skills). Runs even
