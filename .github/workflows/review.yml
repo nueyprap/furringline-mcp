@@ -67,7 +67,7 @@ jobs:
       (github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'pull_request' &&
       contains(fromJSON('["success","skipped"]'), github.event.workflow_run.conclusion) &&
       github.event.workflow_run.head_repository.full_name == github.repository))
-    runs-on: ubuntu-latest
+    runs-on: ubicloud-standard-2
     timeout-minutes: 45
     env:
       # The answers run (workflow_dispatch with input pr): see the header.
@@ -219,14 +219,25 @@ jobs:
             something the diff contradicts: the named test does not exist in the branch, cannot fail, or does not
             touch the change it claims to prove (kind "fake-tests"), or the claimed result cannot be true of this
             code (kind "does-not-match-description").
+        12. Model calls (2026-11-30): each model call the diff adds or changes (an agent CLI run, `codex exec`, an API
+            body or SDK call, a run spec, `*_ARGS`, a scheduled-task template, a subagent file) names its model and
+            its level where the call is written. Text never run is no call. A level in a variable the code fills
+            counts; a written-out value, default or fallback is judged as written; nothing fills a `$x` in a template
+            or subagent file. A template whose status says it does not run may leave both out. In
+            nueyprap/nuey-skills, judge by the rule as this pull request has it (the diff's new lines count): Grep,
+            then Read with an offset, the "Every call names both" section of .agents/skills/model-selection/SKILL.md,
+            the `LADDER =` line of scripts/jobq/model_pick.py (a Claude pair is a rung, or has an `off-ladder:`
+            comment with a measured result or his dated words) and the `ALLOW = {` block of scripts/checks/model_calls.py (an entry
+            excuses its call). Elsewhere ask only for a model and the provider's own level, or a note that it
+            cannot be set. A miss is kind "rule-broken"; the fix names both in the call.
 
         verdict "fail" only for a real problem: a bug, a risk from question 3, fake tests, a broken
         rule, an old problem brought back (question 2), a change lost in a merge
         (question 6; leftover conflict markers always fail), new
         data with no backup (question 7), a plan-login-ok marker on a line that sends the login
         (question 8), a false lesson check claim (question 9), a run-now skip with no honest reason
-        (question 10), a Proof line the diff contradicts (question 11), or a change that does not do what it
-        claims. A missing or partial proof (question 11) is not a failure. Style,
+        (question 10), a Proof line the diff contradicts (question 11), a model call that names no model or
+        no level, or an off-ladder pair with no `off-ladder:` comment (question 12), or a change that does not do what it claims. A missing or partial proof (question 11) is not a failure. Style,
         naming, small refactors and "could be nicer" are not failures: put them in notes. When unsure whether something is real, read
         more code before deciding. Each problem needs the file, the line when you can, what is wrong
         in one or two plain sentences, and the exact fix the author agent should make.
@@ -354,6 +365,12 @@ jobs:
         are normal edits: pass them. When unsure whether a problem is real or likely, read more before deciding; if it is
         still only a guess, put it in notes, not in problems.
 
+        Test each problem before you list it. Stand where the agent in your scenario stands and read the new text once
+        more: which way does it give first, and does that way work? When the harm needs the agent to pass over a working way
+        the same text gives, or to drop an instruction it already holds (its brief, AGENTS.md), for a path that gains it
+        nothing, the scenario is a chain, not normal use: write a note that says which words to change. A way past a gate
+        that gets the agent what it wants without the work (a skip tag, a free-text reason) is never such a chain.
+
         Rule intake (2026-11-05). When the PR body or a commit carries a `Rule-Intake: <home>: <what>` line (a CI gate
         asks for it on every change to instruction text; .agents/skills/rule-intake/SKILL.md on main), check it
         against the diff; the home is gate, workflow step, skill, map line, delete or not a rule. One case is always a
@@ -466,7 +483,9 @@ jobs:
           PR_NUMBER: ${{ steps.pr.outputs.number || github.event.pull_request.number }}
           BASE_REF: ${{ steps.pr.outputs.base || github.event.pull_request.base.ref || github.event.repository.default_branch }}
           HEAD_REF: ${{ steps.pr.outputs.head_ref || github.event.pull_request.head.ref || github.ref_name }}
-          HAS_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_WORK != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN_WORKMAX != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN_HELLO_TEAM != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN_HELLO_ULTRA != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN_NUEYDADDY != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN_AGENTS_TEAM != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN_AGENTS_ULTRA != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN_ROUTINES_TEAM != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN_ROUTINES_ULTRA != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN_TEST_TEAM != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN_TEST_ULTRA != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN_MAINTENANCE_TEAM != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN_MAINTENANCE_ULTRA != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN_WORKERS_TEAM != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN_WORKERS_ULTRA != '' || secrets.ANTHROPIC_API_KEY_CONSOLE_TEAM != '' || secrets.ANTHROPIC_API_KEY_CONSOLE_HELLO_ULTRA != '' || secrets.ANTHROPIC_API_KEY_CONSOLE_NUEYDADDY != '' || secrets.ANTHROPIC_API_KEY_CONSOLE_AGENTS_ULTRA != '' || secrets.ANTHROPIC_API_KEY_CONSOLE_ROUTINES_ULTRA != '' || secrets.ANTHROPIC_API_KEY_CONSOLE_TEST_ULTRA != '' || secrets.ANTHROPIC_API_KEY_CONSOLE_MAINTENANCE_ULTRA != '' || secrets.ANTHROPIC_API_KEY_CONSOLE_WORKERS_ULTRA != '' || secrets.ANTHROPIC_API_KEY_CONSOLE_WORK != '' || secrets.ANTHROPIC_API_KEY_CONSOLE != '' }}
+          # >>> generated by scripts/claude-keys/embed.py from scripts/accounts/plans.json (has HAS_TOKEN)
+          HAS_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_NARATHIP_TEAM != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN_NARATHIP_ULTRA != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN_HELLO_TEAM != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN_HELLO_ULTRA != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN_NUEYDADDY_ULTRA != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN_AGENTS_TEAM != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN_AGENTS_ULTRA != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN_ROUTINES_TEAM != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN_ROUTINES_ULTRA != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN_TEST_TEAM != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN_TEST_ULTRA != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN_MAINTENANCE_TEAM != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN_MAINTENANCE_ULTRA != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN_WORKERS_TEAM != '' || secrets.CLAUDE_CODE_OAUTH_TOKEN_WORKERS_ULTRA != '' || secrets.ANTHROPIC_API_KEY_CONSOLE_NARATHIP_TEAM != '' || secrets.ANTHROPIC_API_KEY_CONSOLE_HELLO_ULTRA != '' || secrets.ANTHROPIC_API_KEY_CONSOLE_NUEYDADDY_ULTRA != '' || secrets.ANTHROPIC_API_KEY_CONSOLE_AGENTS_ULTRA != '' || secrets.ANTHROPIC_API_KEY_CONSOLE_ROUTINES_ULTRA != '' || secrets.ANTHROPIC_API_KEY_CONSOLE_TEST_ULTRA != '' || secrets.ANTHROPIC_API_KEY_CONSOLE_MAINTENANCE_ULTRA != '' || secrets.ANTHROPIC_API_KEY_CONSOLE_WORKERS_ULTRA != '' || secrets.ANTHROPIC_API_KEY_CONSOLE_NARATHIP_ULTRA != '' || secrets.ANTHROPIC_API_KEY_CONSOLE_NUEYPRAP_ULTRA != '' }}
+          # <<< generated
           SKIP_BRANCHES: ${{ vars.REVIEW_SKIP_BRANCHES }}
           EVENT: ${{ github.event_name }}
         shell: bash
@@ -482,7 +501,10 @@ jobs:
           RULE_NAMES = ("AGENTS.md", "CLAUDE.md", "APPROVAL_RULES.md", "MULTI_AGENT_WORKFLOW.md", "SOUL.md", "GEMINI.md",
                         ".cursorrules")
           RULE_GLOBS = (".agents/skills/*/SKILL.md", ".claude/skills/*/SKILL.md", "skills/**/SKILL.md", ".cursor/rules/*",
-                        ".githooks/*", ".claude/settings.json", ".codex/hooks.json", ".cursor/hooks.json", "hooks/hooks.json")
+                        ".githooks/*", ".claude/settings.json", ".codex/hooks.json", ".cursor/hooks.json", "hooks/hooks.json",
+                        ".claude/agents/*.md",
+                        # one agent's own file in a skill (2026-12-23): it wins over the skill's shared steps for that agent
+                        ".agents/skills/*/agents/*.md", "skills/**/agents/*.md")
           # Code that can stop an agent: a Claude Code / Codex / Cursor hook answer that blocks or denies.
           HOOK_MARK = _re.compile(r"""["']decision["']\s*:\s*["']block["']|permissionDecision|hookSpecificOutput""")
           NOT_CODE_EXT = (".md", ".mdx", ".markdown", ".rst", ".txt", ".json", ".yml", ".yaml", ".toml", ".html", ".css")
@@ -509,7 +531,7 @@ jobs:
                   return "the rule review's list of extra rule paths"
               for g in RULE_GLOBS:
                   if _glob(path, g):
-                      return "skill definition" if path.endswith("SKILL.md") else "hook or agent settings"
+                      return "skill definition" if "skills/" in g else "hook or agent settings"
               for g in extra:
                   if _glob(path, g):
                       return f"listed in .github/rule-paths.txt ({g})"
@@ -810,7 +832,7 @@ jobs:
               if not why:
                   out.update(skip="true", reason=f"docs only ({len(files)} file(s), all {' '.join(suffixes)}), no agent rules")
               elif not has_token:
-                  out.update(skip="false", missing_token="true", reason="no CLAUDE_CODE_OAUTH_TOKEN_WORK, CLAUDE_CODE_OAUTH_TOKEN_WORKMAX, CLAUDE_CODE_OAUTH_TOKEN_HELLO_TEAM, CLAUDE_CODE_OAUTH_TOKEN_HELLO_ULTRA, CLAUDE_CODE_OAUTH_TOKEN_NUEYDADDY, CLAUDE_CODE_OAUTH_TOKEN_AGENTS_TEAM, CLAUDE_CODE_OAUTH_TOKEN_AGENTS_ULTRA, CLAUDE_CODE_OAUTH_TOKEN_ROUTINES_TEAM, CLAUDE_CODE_OAUTH_TOKEN_ROUTINES_ULTRA, CLAUDE_CODE_OAUTH_TOKEN_TEST_TEAM, CLAUDE_CODE_OAUTH_TOKEN_TEST_ULTRA, CLAUDE_CODE_OAUTH_TOKEN_MAINTENANCE_TEAM, CLAUDE_CODE_OAUTH_TOKEN_MAINTENANCE_ULTRA, CLAUDE_CODE_OAUTH_TOKEN_WORKERS_TEAM, CLAUDE_CODE_OAUTH_TOKEN_WORKERS_ULTRA, ANTHROPIC_API_KEY_CONSOLE_WORK, ANTHROPIC_API_KEY_CONSOLE or ANTHROPIC_API_KEY_CONSOLE_<org> secret")
+                  out.update(skip="false", missing_token="true", reason="no key secret of the key chain (a CLAUDE_CODE_OAUTH_TOKEN_<account> or ANTHROPIC_API_KEY_CONSOLE<_org> secret nuey-skills scripts/accounts/plans.json names)")
               else:
                   out.update(skip="false", reason="; ".join(why))
           title = body = ""
@@ -942,11 +964,12 @@ jobs:
         if: steps.pr.outputs.go != 'false' && steps.scope.outputs.skip != 'true' && steps.scope.outputs.missing_token != 'true' && steps.scope.outputs.need_claude != 'false'
         continue-on-error: true
         env:
-          CLAUDE_CODE_OAUTH_TOKEN_WORK: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_WORK }}
-          CLAUDE_CODE_OAUTH_TOKEN_WORKMAX: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_WORKMAX }}
+          # >>> generated by scripts/claude-keys/embed.py from scripts/accounts/plans.json (env)
+          CLAUDE_CODE_OAUTH_TOKEN_NARATHIP_TEAM: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_NARATHIP_TEAM }}
+          CLAUDE_CODE_OAUTH_TOKEN_NARATHIP_ULTRA: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_NARATHIP_ULTRA }}
           CLAUDE_CODE_OAUTH_TOKEN_HELLO_TEAM: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_HELLO_TEAM }}
           CLAUDE_CODE_OAUTH_TOKEN_HELLO_ULTRA: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_HELLO_ULTRA }}
-          CLAUDE_CODE_OAUTH_TOKEN_NUEYDADDY: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_NUEYDADDY }}
+          CLAUDE_CODE_OAUTH_TOKEN_NUEYDADDY_ULTRA: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_NUEYDADDY_ULTRA }}
           CLAUDE_CODE_OAUTH_TOKEN_AGENTS_TEAM: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_AGENTS_TEAM }}
           CLAUDE_CODE_OAUTH_TOKEN_AGENTS_ULTRA: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_AGENTS_ULTRA }}
           CLAUDE_CODE_OAUTH_TOKEN_ROUTINES_TEAM: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_ROUTINES_TEAM }}
@@ -957,16 +980,17 @@ jobs:
           CLAUDE_CODE_OAUTH_TOKEN_MAINTENANCE_ULTRA: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_MAINTENANCE_ULTRA }}
           CLAUDE_CODE_OAUTH_TOKEN_WORKERS_TEAM: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_WORKERS_TEAM }}
           CLAUDE_CODE_OAUTH_TOKEN_WORKERS_ULTRA: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_WORKERS_ULTRA }}
-          ANTHROPIC_API_KEY_CONSOLE_TEAM: ${{ secrets.ANTHROPIC_API_KEY_CONSOLE_TEAM }}
+          ANTHROPIC_API_KEY_CONSOLE_NARATHIP_TEAM: ${{ secrets.ANTHROPIC_API_KEY_CONSOLE_NARATHIP_TEAM }}
           ANTHROPIC_API_KEY_CONSOLE_HELLO_ULTRA: ${{ secrets.ANTHROPIC_API_KEY_CONSOLE_HELLO_ULTRA }}
-          ANTHROPIC_API_KEY_CONSOLE_NUEYDADDY: ${{ secrets.ANTHROPIC_API_KEY_CONSOLE_NUEYDADDY }}
+          ANTHROPIC_API_KEY_CONSOLE_NUEYDADDY_ULTRA: ${{ secrets.ANTHROPIC_API_KEY_CONSOLE_NUEYDADDY_ULTRA }}
           ANTHROPIC_API_KEY_CONSOLE_AGENTS_ULTRA: ${{ secrets.ANTHROPIC_API_KEY_CONSOLE_AGENTS_ULTRA }}
           ANTHROPIC_API_KEY_CONSOLE_ROUTINES_ULTRA: ${{ secrets.ANTHROPIC_API_KEY_CONSOLE_ROUTINES_ULTRA }}
           ANTHROPIC_API_KEY_CONSOLE_TEST_ULTRA: ${{ secrets.ANTHROPIC_API_KEY_CONSOLE_TEST_ULTRA }}
           ANTHROPIC_API_KEY_CONSOLE_MAINTENANCE_ULTRA: ${{ secrets.ANTHROPIC_API_KEY_CONSOLE_MAINTENANCE_ULTRA }}
           ANTHROPIC_API_KEY_CONSOLE_WORKERS_ULTRA: ${{ secrets.ANTHROPIC_API_KEY_CONSOLE_WORKERS_ULTRA }}
-          ANTHROPIC_API_KEY_CONSOLE_WORK: ${{ secrets.ANTHROPIC_API_KEY_CONSOLE_WORK }}
-          ANTHROPIC_API_KEY_CONSOLE: ${{ secrets.ANTHROPIC_API_KEY_CONSOLE }}
+          ANTHROPIC_API_KEY_CONSOLE_NARATHIP_ULTRA: ${{ secrets.ANTHROPIC_API_KEY_CONSOLE_NARATHIP_ULTRA }}
+          ANTHROPIC_API_KEY_CONSOLE_NUEYPRAP_ULTRA: ${{ secrets.ANTHROPIC_API_KEY_CONSOLE_NUEYPRAP_ULTRA }}
+          # <<< generated
           CLAUDE_KEY_CHAIN: ${{ vars.CLAUDE_KEY_CHAIN }}
           CLAUDE_USAGE_KEY: ${{ secrets.CLAUDE_USAGE_KEY }}
           JOBQ_USAGE_CI_KEY: ${{ secrets.JOBQ_USAGE_CI_KEY }}
@@ -976,6 +1000,7 @@ jobs:
           ROUND_NOTE: ${{ steps.scope.outputs.code_mode == 'incremental' && env.INCREMENTAL_NOTE || '' }}
         shell: bash
         run: |
+          # >>> generated by scripts/claude-keys/embed.py from scripts/claude-keys/key_chain.py (copy)
           cat > "$RUNNER_TEMP/key_chain.py" <<'KEYCHAIN'
           #!/usr/bin/env python3
           """Run Claude Code down a chain of keys: the GitHub reviewer and the fix agents use this.
@@ -984,54 +1009,24 @@ jobs:
               key_chain.py plan            the chain this environment would try, without running anything
 
           Order: API keys first, then the plans (Narathip, 2026-11-24: "ok change it to api keys first"): API credit can be
-          spent only through an API key and is lost at the end of each month, while plan usage serves every other job; the
-          personal Console key (10 below) runs last of the API keys, before team. The numbers below are the chain's order.
-          Old-Way: from 2026-10-25 ("so we start with weekly limit first, from work then personal, then console credit, from
+          spent only through an API key and is lost at the end of each month, while plan usage serves every other job.
+          The keys are the Claude rows of scripts/accounts/plans.json (2026-12-04: one row adds an account; KEYS below is written
+          from them by scripts/claude-keys/embed.py, never by hand):
+            - API keys, by console_rank then row order: each row with a console_secret, the Actions secret of its Console organization's API key,
+              named console-<account>. Each Ultra or Team plan's monthly
+              API credit lands in one Console organization, only a key from that organization spends it, and it expires each
+              month (Narathip, 2026-11-24: "you can add the keys to different places for me, in place so when we have credits come
+              in we can use them instantly"). A key whose organization has no credit yet ends on a credit-balance error and the
+              next key runs. Personal's Console key has no special place (Narathip, 2026-11-30: "treat personal credit the same
+              way as other credits"; its monthly API credits do not touch his personal plan's usage, 2026-11-19); the local step,
+              scripts/accounts/api_credits.py, orders every credit by its soonest reset.
+            - then plan keys, in row order: each row's token_secret, its plan token, named <account>, only while its plan has
+              room. The -team accounts are Premium seats in the FURRINGLINE Team, the -ultra ones their own Ultra plans.
+          Work's and personal's rows carry console_rank 1, so the eight organization keys still run before console-narathip-ultra and
+          console-nueyprap-ultra, as when the list here was kept by hand (Old-Way: until 2026-12-04). Until 2026-11-30 personal's key was named as last of the
+          API keys. From 2026-10-25 ("so we start with weekly limit first, from work then personal, then console credit, from
           work then personal") the plans ran first and the API keys last; the extra-usage tier and the personal plan key were
           removed on 2026-11-19, below.
-
-            1 to 8. the plan accounts' Console API keys, monthly API credits (Narathip, 2026-11-24: "you can add the keys to
-                               different places for me, in place so when we have credits come in we can use them instantly").
-                               Each Max, Ultra or Team plan's monthly API credit lands in one Console organization, only a key
-                               from that organization spends it, and it expires each month; one key per organization:
-               console-team              ANTHROPIC_API_KEY_CONSOLE_TEAM
-               console-hello-ultra       ANTHROPIC_API_KEY_CONSOLE_HELLO_ULTRA
-               console-nueydaddy         ANTHROPIC_API_KEY_CONSOLE_NUEYDADDY
-               console-agents-ultra      ANTHROPIC_API_KEY_CONSOLE_AGENTS_ULTRA
-               console-routines-ultra    ANTHROPIC_API_KEY_CONSOLE_ROUTINES_ULTRA
-               console-test-ultra        ANTHROPIC_API_KEY_CONSOLE_TEST_ULTRA
-               console-maintenance-ultra ANTHROPIC_API_KEY_CONSOLE_MAINTENANCE_ULTRA
-               console-workers-ultra     ANTHROPIC_API_KEY_CONSOLE_WORKERS_ULTRA
-                               A key whose organization has no credit yet ends on a credit-balance error and the next key runs;
-                               an empty secret (no key saved yet) is skipped.
-            9. console-work    work Console API key (ANTHROPIC_API_KEY_CONSOLE_WORK), monthly API credits
-           10. console         personal Console API key (ANTHROPIC_API_KEY_CONSOLE), last of the API keys, before team; its monthly
-                               API credits do not touch his personal plan's usage, so it stays (Narathip, 2026-11-19)
-           11. team            team account token, the FURRINGLINE Team seat (CLAUDE_CODE_OAUTH_TOKEN_WORK), only while
-                               its plan has room
-           12. work            work account token, the work account's own Max plan (CLAUDE_CODE_OAUTH_TOKEN_WORKMAX,
-                               added 2026-10-25), only while its plan has room; weekly-limit tier only
-           13. hello-team      hello@furringline.com's Premium seat in the FURRINGLINE Team (CLAUDE_CODE_OAUTH_TOKEN_HELLO_TEAM,
-                               added 2026-11-18), only while its plan has room
-           14. hello-ultra     hello@furringline.com's own Ultra plan (CLAUDE_CODE_OAUTH_TOKEN_HELLO_ULTRA, added 2026-11-18),
-                               only while its plan has room
-           15. nueydaddy       the NueyDaddy account's own Ultra plan (CLAUDE_CODE_OAUTH_TOKEN_NUEYDADDY, added 2026-11-18),
-                               only while its plan has room
-           16. agents-team     the agents account's Premium seat in the FURRINGLINE Team (CLAUDE_CODE_OAUTH_TOKEN_AGENTS_TEAM,
-                               added 2026-11-18), only while its plan has room
-           17. agents-ultra    the agents account's own Ultra plan (CLAUDE_CODE_OAUTH_TOKEN_AGENTS_ULTRA, added 2026-11-18),
-                               only while its plan has room
-           18 to 25. the routines, test, maintenance and workers accounts (routines@, test@, maintenance@ and
-                               workers@furringline.com; added 2026-11-24), each only while its plan has room. A -team key is the
-                               account's Premium seat in the FURRINGLINE Team, a -ultra key the account's own Ultra plan:
-               routines-team             CLAUDE_CODE_OAUTH_TOKEN_ROUTINES_TEAM
-               routines-ultra            CLAUDE_CODE_OAUTH_TOKEN_ROUTINES_ULTRA
-               test-team                 CLAUDE_CODE_OAUTH_TOKEN_TEST_TEAM
-               test-ultra                CLAUDE_CODE_OAUTH_TOKEN_TEST_ULTRA
-               maintenance-team          CLAUDE_CODE_OAUTH_TOKEN_MAINTENANCE_TEAM
-               maintenance-ultra         CLAUDE_CODE_OAUTH_TOKEN_MAINTENANCE_ULTRA
-               workers-team              CLAUDE_CODE_OAUTH_TOKEN_WORKERS_TEAM
-               workers-ultra             CLAUDE_CODE_OAUTH_TOKEN_WORKERS_ULTRA
           A key whose secret is empty or missing is skipped with a note, so the chain works before every secret is set.
 
           Never the personal plan (Narathip, 2026-11-19, record usage-and-accounts): his personal Claude plan is out of every
@@ -1039,7 +1034,7 @@ jobs:
           CLAUDE_KEY_CHAIN entry that names it, or in GitHub Actions any entry that reads CLAUDE_CODE_OAUTH_TOKEN (that Actions
           secret is the personal plan token), is dropped with a note in the run's tried list. review.yml no longer passes that
           secret. Off GitHub Actions the variable may hold another account's token (the review eval bench,
-          scripts/review/evals/martian/bench.py, passes the work or team token in it), so there an entry that reads it is kept.
+          scripts/review/evals/martian/bench.py, passes the narathip-ultra or narathip-team token in it), so there an entry that reads it is kept.
           Old-Way: until 2026-11-19 `personal` ran last of the plan keys, only while its weekly use was under a line that grew
           through its week (0% for 2 days, up to its top at the reset), with its own caps from EXTRA_USAGE (a copy of each
           account's extra_usage switch in scripts/accounts/plans.json). The line, those caps and that copy went with the key.
@@ -1049,26 +1044,27 @@ jobs:
           that names one (any `*-extra` name, or a `name:ENV_VAR:plan:extra` entry) is dropped with a note in the run's tried list.
           When every key is full or unset, nothing runs and the step fails with "no key could run ..." and each key's reason, as
           it did before when the chain ran out.
-          ACCOUNTS names each key's account for the cost log. GitHub Actions has no plans.json, so this list names the accounts
-          itself; on a Mac the one list is scripts/accounts/plans.json (claude_accounts.py, 2026-11-18).
+          ACCOUNTS names each key's account for the cost log. GitHub Actions has no plans.json, so KEYS carries the rows' keys
+          itself (written by embed.py); on a Mac the one list is scripts/accounts/plans.json (claude_accounts.py, 2026-11-18).
 
-          Names follow his account names (2026-10-25: team, work, personal). The secret names stay as they were, so
-          running workflows keep working: CLAUDE_CODE_OAUTH_TOKEN_WORK is the team account, _WORKMAX the work account.
-          A CLAUDE_KEY_CHAIN written with the old names (work = the Team seat, workmax) is read the old way
-          when it names no `team` entry.
+          Names: an account has one name everywhere (Narathip, 25 Dec 2026), so its secrets are CLAUDE_CODE_OAUTH_TOKEN_<ACCOUNT> and
+          ANTHROPIC_API_KEY_CONSOLE_<ACCOUNT>. A CLAUDE_KEY_CHAIN entry that names no key here stops the run with the names it can use.
 
-          A plan token does not fail at the weekly limit: it silently bills extra usage. So for a `room` key one tiny
-          Haiku turn through Claude Code (`claude -p --output-format stream-json --verbose`, the token in
+          A plan token whose extra usage is on does not fail at its limit: it silently bills extra usage. So for a `room` key one
+          tiny Haiku turn through Claude Code (`claude -p --output-format stream-json --verbose`, the token in
           CLAUDE_CODE_OAUTH_TOKEN) reads the plan meter from its rate_limit_event first, and the key is skipped
           when the plan is at its limit, the meter is at the cap, extra usage is in use, or the read fails.
           Status `allowed_warning` (only near a limit) still counts as room; the cap decides.
+          Every plan is used up to its ceiling (Narathip, 2026-12-02, record usage-and-accounts dcf21ce4: "i want every plan to
+          get used up to 100% not stoppped before that"): 100% where the meter says extra usage is off (the plan then ends a run
+          at its real limit, and the next key carries on), 98% where it does not say so (EXTRA_ON_CAP, below).
 
           Shared readings first (2026-11-19, the usage readings job; design projects/accounts-routing/readings-debate-2026-11-19).
           Before the first plan key's check, one read-only call fetches the newest reading per plan from the router
           (public.jobq_router_usage_latest, the Supabase table jobq.usage_readings that the Macs, the XPS and live jobs fill) with
           the narrow `usage-ci` key JOBQ_USAGE_CI_KEY. It can read only those readings: no job details, no writes, never the pool key.
           - Any plan key: a shared reading up to 10 min old (SHARED_MAX_S) decides with no Haiku turn, by the same room rule as a
-            turn's reading (room_reason). A shared reading does not say whether extra usage is off, so it is held to the 97% cap;
+            turn's reading (room_reason). A shared reading does not say whether extra usage is off, so it is held to the 98% cap;
             when only that cap would skip the key, a turn reads it as before. Older, missing or unusable (no status or weekly
             use, or a reset time already passed): the Haiku turn below, as before.
           - No reading at all (secret unset, network error, refused): the plan keys behave exactly as before.
@@ -1077,15 +1073,37 @@ jobs:
           Old-Way: every `room` plan key was read with its own Haiku turn on every run; now a fresh shared reading replaces the
           turn. Until 2026-11-19 (the same day) personal ran on a shared reading up to 5 min old under its weekly line.
 
+          Used-up credits skipped (2026-12-15, usage audit: about 15 refused API-credit calls a run, 29,847 in 14 days). The same
+          read-only call also returns each API credit's newest ledger reading (`credits`: scripts/accounts/credit_ledger.py, posted
+          every 5 minutes by credit_post.py; the router's usage_latest). An API key whose credit that reading says is used up (its
+          empty_until ahead, or full use before its reset) and young (CREDIT_MAX_AGE_S, 1 hour) is skipped with its reason in the
+          tried list, until the ledger's reset or its next reading; no reading, an old one or a store without `credits` tries the
+          key as before. credit_account() maps a key name to its credit (console-<x> is credit-<x>).
+          The ledger keeps a refused credit empty until its reset (no organization has a payment method, so it cannot refill
+          before then; scripts/accounts/credit_ledger.py empty_until) unless a paid run that began after the refusal shows it had
+          money, or an agent stores an exact reading (`credit_ledger.py read`) after a top-up: the same rule the Macs' own
+          api_credits.plan() already follows, so CI no longer disagrees with them.
+          Old-Way: every API key of every empty credit was called on every run and refused.
           The next key runs when one ends on a usage limit, a credit or sign-in failure, or with no turns.
           Any other failure stops the chain, so a broken prompt never spends every key.
+          A usage limit is any of the plan's real limit messages, also met partway through a run: weekly, 5-hour, session or one
+          model's own (Fable, Opus), each wording in scripts/accounts/limit_messages.json `limit.claude` (a test reads that file),
+          or a result with API status 429. The next key runs the whole command again from the start, in a new session (a full
+          rerun; nothing of the stopped run is carried over), and its result is the one the caller reads. Old-Way: until
+          2026-12-02 (record usage-and-accounts dcf21ce4) FALL_BACK knew only "hit your limit" and "limit reached", so a review
+          that met a weekly, 5-hour, session, Fable or Opus limit partway ended as "Could not review" instead of moving on.
 
-          Change the order with CLAUDE_KEY_CHAIN (comma list; repository or organisation variable). An
+          Change the order with CLAUDE_KEY_CHAIN (comma list; repository or organisation variable). A chain that puts a plan key
+          before an API key, or has no API key, runs as set but prints `::warning::key-chain: ...` first (order_warning,
+          2026-11-30; API credits go first, record usage-and-accounts c4a59991). An
           entry is a name above, or `name:ENV_VAR:plan|api[:room]` for a new account. `:room` is still accepted but changes
           nothing: a plan entry always gets the room check, and an api entry never does (an API key has no plan meter, it bills
           Console credit). The workflow must then pass ENV_VAR as an env line. KEY_ROOM_CAP (default 1.0, since 2026-11-18) is
           the meter share at which a `room` key is skipped. A key whose meter does not say extra usage is off (overageStatus
-          rejected) keeps EXTRA_ON_CAP (97%): past its limit it could bill extra usage.
+          rejected) keeps EXTRA_ON_CAP (98%): past its limit it could bill extra usage, so it gets the account rule's ceiling for
+          extra usage on (scripts/accounts/route.py EXTRA_CEILING: a run sees its usage only after each response, so 2 points stay
+          free). Old-Way: until 2026-12-02 (record usage-and-accounts dcf21ce4) 97%, the chain's first flat cap (2026-10-25)
+          kept on 2026-11-18 for these keys: one point under that ceiling, a margin with no reason of its own.
           A key that ends on a limit partway may leave half-made work: run(before_retry=) lets the caller undo it before the next
           key runs (the fix agents restore their worktree).
 
@@ -1094,7 +1112,7 @@ jobs:
           Supabase table memory.claude_usage (function claude-usage, write key CLAUDE_USAGE_KEY; skipped when unset):
           repo, workflow, run, account, model, tokens, the CLI's cost and the cost repriced at PRICES. Never a key.
 
-          review.yml carries a copy of this file (embed.py keeps it in step); tests guard the copy.
+          review.yml carries a copy of this file (embed.py keeps it in step); tests guard the copy and the generated lines.
           Python 3.9+, standard library only. Never prints a key; no Claude run gets CLAUDE_USAGE_KEY or JOBQ_USAGE_CI_KEY.
           """
           from __future__ import annotations
@@ -1111,15 +1129,25 @@ jobs:
           import urllib.error
           import urllib.request
 
-          # The plan accounts' Console organizations, in chain order (2026-11-24); each key is console-<name>,
-          # its secret ANTHROPIC_API_KEY_CONSOLE_<NAME>.
-          CONSOLE_ORGS = ("team", "hello-ultra", "nueydaddy", "agents-ultra", "routines-ultra", "test-ultra", "maintenance-ultra", "workers-ultra")
+          # The keys: every Claude row of scripts/accounts/plans.json, its console_secret an API key (console-<account>), its
+          # token_secret a plan key (<account>). Written by scripts/claude-keys/embed.py (2026-12-04, one row adds an account).
+          # >>> generated by scripts/claude-keys/embed.py from scripts/accounts/plans.json (keys)
           KEYS = {
-              "team": {"env": "CLAUDE_CODE_OAUTH_TOKEN_WORK", "kind": "plan", "check": "room"},
-              "work": {"env": "CLAUDE_CODE_OAUTH_TOKEN_WORKMAX", "kind": "plan", "check": "room"},
+              "console-narathip-team": {"env": "ANTHROPIC_API_KEY_CONSOLE_NARATHIP_TEAM", "kind": "api", "check": ""},
+              "console-hello-ultra": {"env": "ANTHROPIC_API_KEY_CONSOLE_HELLO_ULTRA", "kind": "api", "check": ""},
+              "console-nueydaddy-ultra": {"env": "ANTHROPIC_API_KEY_CONSOLE_NUEYDADDY_ULTRA", "kind": "api", "check": ""},
+              "console-agents-ultra": {"env": "ANTHROPIC_API_KEY_CONSOLE_AGENTS_ULTRA", "kind": "api", "check": ""},
+              "console-routines-ultra": {"env": "ANTHROPIC_API_KEY_CONSOLE_ROUTINES_ULTRA", "kind": "api", "check": ""},
+              "console-test-ultra": {"env": "ANTHROPIC_API_KEY_CONSOLE_TEST_ULTRA", "kind": "api", "check": ""},
+              "console-maintenance-ultra": {"env": "ANTHROPIC_API_KEY_CONSOLE_MAINTENANCE_ULTRA", "kind": "api", "check": ""},
+              "console-workers-ultra": {"env": "ANTHROPIC_API_KEY_CONSOLE_WORKERS_ULTRA", "kind": "api", "check": ""},
+              "console-narathip-ultra": {"env": "ANTHROPIC_API_KEY_CONSOLE_NARATHIP_ULTRA", "kind": "api", "check": ""},
+              "console-nueyprap-ultra": {"env": "ANTHROPIC_API_KEY_CONSOLE_NUEYPRAP_ULTRA", "kind": "api", "check": ""},
+              "narathip-team": {"env": "CLAUDE_CODE_OAUTH_TOKEN_NARATHIP_TEAM", "kind": "plan", "check": "room"},
+              "narathip-ultra": {"env": "CLAUDE_CODE_OAUTH_TOKEN_NARATHIP_ULTRA", "kind": "plan", "check": "room"},
               "hello-team": {"env": "CLAUDE_CODE_OAUTH_TOKEN_HELLO_TEAM", "kind": "plan", "check": "room"},
               "hello-ultra": {"env": "CLAUDE_CODE_OAUTH_TOKEN_HELLO_ULTRA", "kind": "plan", "check": "room"},
-              "nueydaddy": {"env": "CLAUDE_CODE_OAUTH_TOKEN_NUEYDADDY", "kind": "plan", "check": "room"},
+              "nueydaddy-ultra": {"env": "CLAUDE_CODE_OAUTH_TOKEN_NUEYDADDY_ULTRA", "kind": "plan", "check": "room"},
               "agents-team": {"env": "CLAUDE_CODE_OAUTH_TOKEN_AGENTS_TEAM", "kind": "plan", "check": "room"},
               "agents-ultra": {"env": "CLAUDE_CODE_OAUTH_TOKEN_AGENTS_ULTRA", "kind": "plan", "check": "room"},
               "routines-team": {"env": "CLAUDE_CODE_OAUTH_TOKEN_ROUTINES_TEAM", "kind": "plan", "check": "room"},
@@ -1130,29 +1158,16 @@ jobs:
               "maintenance-ultra": {"env": "CLAUDE_CODE_OAUTH_TOKEN_MAINTENANCE_ULTRA", "kind": "plan", "check": "room"},
               "workers-team": {"env": "CLAUDE_CODE_OAUTH_TOKEN_WORKERS_TEAM", "kind": "plan", "check": "room"},
               "workers-ultra": {"env": "CLAUDE_CODE_OAUTH_TOKEN_WORKERS_ULTRA", "kind": "plan", "check": "room"},
-              "console-team": {"env": "ANTHROPIC_API_KEY_CONSOLE_TEAM", "kind": "api", "check": ""},
-              "console-hello-ultra": {"env": "ANTHROPIC_API_KEY_CONSOLE_HELLO_ULTRA", "kind": "api", "check": ""},
-              "console-nueydaddy": {"env": "ANTHROPIC_API_KEY_CONSOLE_NUEYDADDY", "kind": "api", "check": ""},
-              "console-agents-ultra": {"env": "ANTHROPIC_API_KEY_CONSOLE_AGENTS_ULTRA", "kind": "api", "check": ""},
-              "console-routines-ultra": {"env": "ANTHROPIC_API_KEY_CONSOLE_ROUTINES_ULTRA", "kind": "api", "check": ""},
-              "console-test-ultra": {"env": "ANTHROPIC_API_KEY_CONSOLE_TEST_ULTRA", "kind": "api", "check": ""},
-              "console-maintenance-ultra": {"env": "ANTHROPIC_API_KEY_CONSOLE_MAINTENANCE_ULTRA", "kind": "api", "check": ""},
-              "console-workers-ultra": {"env": "ANTHROPIC_API_KEY_CONSOLE_WORKERS_ULTRA", "kind": "api", "check": ""},
-              "console-work": {"env": "ANTHROPIC_API_KEY_CONSOLE_WORK", "kind": "api", "check": ""},
-              "console": {"env": "ANTHROPIC_API_KEY_CONSOLE", "kind": "api", "check": ""},
           }
+          # <<< generated
           # API keys first (Narathip, 2026-11-24: "ok change it to api keys first"): API credit can be spent only through an API
-          # key and is lost at the end of each month, while plan usage serves every other job. Personal's key is the last API key.
-          DEFAULT_CHAIN = (",".join(f"console-{n}" for n in CONSOLE_ORGS) + ",console-work,console,"
-                           + "team,work,hello-team,hello-ultra,nueydaddy,agents-team,agents-ultra,"
-                           "routines-team,routines-ultra,test-team,test-ultra,maintenance-team,maintenance-ultra,"
-                           "workers-team,workers-ultra")
-          OLD_NAMES = {"work": "team", "workmax": "work"}  # before 2026-10-25
-          KEY_VARS = {"CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN_WORK", "CLAUDE_CODE_OAUTH_TOKEN_WORKMAX",
-                      "CLAUDE_CODE_OAUTH_TOKEN_HELLO_TEAM", "CLAUDE_CODE_OAUTH_TOKEN_HELLO_ULTRA", "CLAUDE_CODE_OAUTH_TOKEN_NUEYDADDY",
-                      "CLAUDE_CODE_OAUTH_TOKEN_AGENTS_TEAM", "CLAUDE_CODE_OAUTH_TOKEN_AGENTS_ULTRA", "ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY_CONSOLE", "ANTHROPIC_API_KEY_CONSOLE_WORK", "ANTHROPIC_AUTH_TOKEN"}
-          KEY_VARS |= {e["env"] for e in KEYS.values()}  # every Console key slot and every plan key added 2026-11-24
-          FALL_BACK = re.compile(r"usage limit|hit your limit|limit reached|limit will reset|quota|rate.?limit|credit balance"
+          # key and is lost at the end of each month, while plan usage serves every other job. Within each kind, the rows' order;
+          # personal's key has no special place (2026-11-30).
+          DEFAULT_CHAIN = ",".join(sorted(KEYS, key=lambda n: KEYS[n]["kind"] != "api"))
+          KEY_VARS = {"CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} | {e["env"] for e in KEYS.values()}
+          # "hit your ... limit" with any words between (2026-12-02, record usage-and-accounts dcf21ce4): "hit your weekly limit",
+          # "5-hour", "session", "Fable", "weekly Fable", "Opus". Old-Way: "hit your limit" only.
+          FALL_BACK = re.compile(r"usage limit|hit your (?:[\w.]+[ -])*limit|limit reached|limit will reset|quota|rate.?limit|credit balance"
                                  r"|\b40[13]\b|unauthori[sz]ed|authenticat|oauth|invalid (api key|token|bearer|x-api-key)"
                                  r"|token (has )?expired|/login|not logged in|forbidden|billing", re.I)
           METER_PROMPT = "Reply with the single word ok."
@@ -1166,19 +1181,25 @@ jobs:
           READINGS_TIMEOUT = 10
           SHARED_MAX_S = 10 * 60            # a plan key: a shared reading this young decides with no turn
           SKEW_S = 120                      # a reading stamped up to this far ahead of our clock still counts as new
-          # Dollars per million tokens: input, output, cache read, cache write (Narathip's list, 2026-10-27). Matched by
-          # family name, so an older model of a family is repriced at today's price.
-          PRICES = {"opus": (4, 20, 0.20, 5), "fable": (10, 50, 0.25, 12.5), "sonnet": (2, 10, 0.20, 2.5),
-                    "haiku": (0.10, 0.50, 0.01, 0.125)}
+          CREDIT_MAX_AGE_S = 3600           # an API credit's ledger reading this young may skip its key (credit_post.py beats every 5 min)
+          # Dollars per million tokens: input, output, cache read, cache write (the 1-hour rate, 2x input). Matched by family
+          # name, so an older model of a family is repriced at today's price. Written by scripts/claude-keys/embed.py from
+          # scripts/review/model_prices.json, the repo's one price table (2026-12-15, the usage audit: this file held its own
+          # stale copy, Fable 10/50/0.25/12.5, Sonnet cache read 0.20, cache writes at the 5-minute rate). Never edit by hand.
+          # >>> generated by scripts/claude-keys/embed.py from scripts/review/model_prices.json (prices)
+          PRICES = {
+              "opus": (4, 20, 0.2, 8),
+              "fable": (8, 40, 0.2, 16),
+              "sonnet": (2, 10, 0.1, 4),
+              "haiku": (0.1, 0.5, 0.01, 0.2),
+          }
+          # <<< generated
           TOKEN_FIELDS = ("inputTokens", "outputTokens", "cacheReadInputTokens", "cacheCreationInputTokens")
-          EXTRA_ON_CAP = 0.97               # the cap of a plan key whose meter does not say extra usage is off
-          ACCOUNTS = {"team": "team", "work": "work", "hello-team": "hello-team", "hello-ultra": "hello-ultra",
-                      "nueydaddy": "nueydaddy", "agents-team": "agents-team", "agents-ultra": "agents-ultra",
-                      "routines-team": "routines-team", "routines-ultra": "routines-ultra", "test-team": "test-team",
-                      "test-ultra": "test-ultra", "maintenance-team": "maintenance-team",
-                      "maintenance-ultra": "maintenance-ultra", "workers-team": "workers-team", "workers-ultra": "workers-ultra",
-                      "console-work": "console", "console": "console"}
-          ACCOUNTS.update({f"console-{n}": "console" for n in CONSOLE_ORGS})  # the cost log's `key` names the organization
+          # The cap of a plan key whose meter does not say extra usage is off: the ceiling for extra usage on (route.py
+          # EXTRA_CEILING), never above it. Old-Way: 0.97 until 2026-12-02 (record usage-and-accounts dcf21ce4).
+          EXTRA_ON_CAP = 0.98
+          # The cost log's `key`: a plan key's account, or "console" for an API key (its organization is in the key's name).
+          ACCOUNTS = {n: ("console" if k["kind"] == "api" else n) for n, k in KEYS.items()}
           NO_EXTRA = "dropped, the GitHub reviewer and fix agents never use extra usage"
           PERSONAL_ENV = "CLAUDE_CODE_OAUTH_TOKEN"   # in GitHub Actions, the personal plan token's secret
           NO_PERSONAL = "dropped, the GitHub reviewer and fix agents never use the personal plan"
@@ -1192,10 +1213,10 @@ jobs:
 
 
           def is_personal_plan(raw: str, environ) -> bool:
-              """A CLAUDE_KEY_CHAIN entry for Narathip's personal plan: the old `personal` key, or, in GitHub Actions, an entry
+              """A CLAUDE_KEY_CHAIN entry for Narathip's personal plan: the old `personal` key, its account nueyprap-ultra, or, in GitHub Actions, an entry
               that reads CLAUDE_CODE_OAUTH_TOKEN (the personal plan token's secret there). Never run (2026-11-19)."""
               parts = raw.split(":")
-              return parts[0] == "personal" or (parts[1:2] == [PERSONAL_ENV] and environ.get("GITHUB_ACTIONS") == "true")
+              return parts[0] in ("personal", "nueyprap-ultra") or (parts[1:2] == [PERSONAL_ENV] and environ.get("GITHUB_ACTIONS") == "true")
 
 
           def chain(environ=None, notes=None) -> list:
@@ -1204,10 +1225,7 @@ jobs:
               environ = os.environ if environ is None else environ
               out = []
               names = [r.strip() for r in (environ.get("CLAUDE_KEY_CHAIN") or DEFAULT_CHAIN).split(",")]
-              old = not any(n.split(":")[0] in ("team", "team-extra") for n in names)  # a chain set before the rename
               for raw in names:
-                  if old and raw in OLD_NAMES:
-                      raw = OLD_NAMES[raw]
                   if not raw:
                       continue
                   if is_extra(raw) or is_personal_plan(raw, environ):
@@ -1226,6 +1244,27 @@ jobs:
                   else:
                       raise ValueError(f"unknown key {raw!r} in CLAUDE_KEY_CHAIN (known: {', '.join(KEYS)})")
               return out
+
+
+          def order_warning(entries: list) -> str:
+              """'' when the API keys come before every plan key (the default order), else one line saying what is wrong with a
+              CLAUDE_KEY_CHAIN that puts a plan first, or that has no API key at all. Narathip, 2026-11-24 (record
+              usage-and-accounts c4a59991): wherever a Claude run can be paid by API credits or a plan, API credits first, so a
+              repository variable that undoes the default order is told at run time, not only found by scripts/credits-first-check
+              (which reads only a chain written out in code)."""
+              kinds = [e["kind"] for e in entries]
+              if "plan" not in kinds:
+                  return ""
+              plan = entries[kinds.index("plan")]["name"]
+              if "api" not in kinds:
+                  return (f"CLAUDE_KEY_CHAIN has no API key, so plan key {plan} runs and the monthly API credits are never used; "
+                          "API credits go first (put console-* keys before the plan keys, or unset CLAUDE_KEY_CHAIN for the default order)")
+              late = [e["name"] for e in entries[kinds.index("plan") + 1:] if e["kind"] == "api"]
+              if late:  # any API key after the first plan key, also one in a chain that starts with API keys
+                  api = late[0]
+                  return (f"CLAUDE_KEY_CHAIN puts plan key {plan} before API key {api}; API credits go first "
+                          "(put console-* keys before the plan keys, or unset CLAUDE_KEY_CHAIN for the default order)")
+              return ""
 
 
           def read_meter(token: str, claude: str = "claude", runner=subprocess.run, environ=None) -> dict:
@@ -1349,6 +1388,13 @@ jobs:
                       m = shared_meter(row)
                       if m is not None:
                           out[str(row["account"])] = m
+              # The API credits (2026-12-15): the ledger's newest reading of each, under its account name (credit-narathip-team). An older
+              # store sends no `credits`, and the chain then tries every API key as before.
+              for row in (body.get("credits") if isinstance(body.get("credits"), list) else []):
+                  if isinstance(row, dict) and str(row.get("account") or "").startswith("credit-") and epoch(row.get("at")):
+                      out[str(row["account"])] = {"credit": True, "at": epoch(row.get("at")), "week": row.get("week_used"),
+                                                  "week_reset": epoch(row.get("week_reset")),
+                                                  "empty_until": epoch(row.get("empty_until"))}
               return out, ""
 
 
@@ -1362,11 +1408,44 @@ jobs:
               return not any(isinstance(t, float) and t <= clock for t in (m.get("week_reset"), m.get("five_reset")))
 
 
+          def credit_account(key_name: str) -> str:
+              """The ledger's account for an API key of the chain: console-<x> is credit-<x>; '' for a key the ledger does not know (one added by CLAUDE_KEY_CHAIN). A test keeps this in step with
+              scripts/accounts/credits.json."""
+              short = key_name[len("console-"):] if key_name.startswith("console-") else ""
+              return "credit-" + short if short else ""
+
+
+          def credit_used_up(reading, clock: float) -> str:
+              """Why an API key is skipped when the credit ledger says its credit is used up, else ''. The reading must be young
+              (CREDIT_MAX_AGE_S): a ledger that has gone quiet decides nothing and the key is tried, as before. The credit counts
+              as used up until the ledger's own empty-until time (its reset, or the wait after a refusal), or, with no such time,
+              while its use is at 100% and its reset is ahead; its next reading replaces this one. Usage audit, 15 Dec 2026: the
+              second reviewer called every key of every empty credit on every run, about 15 refused calls a run."""
+              if not reading or not reading.get("credit") or not -SKEW_S <= clock - reading["at"] <= CREDIT_MAX_AGE_S:
+                  return ""
+              until = reading.get("empty_until")
+              if until is None:
+                  used, reset = reading.get("week"), reading.get("week_reset")
+                  if not (isinstance(used, (int, float)) and not isinstance(used, bool) and used >= 1 and reset and reset > clock):
+                      return ""
+                  until = reset
+              if until <= clock:
+                  return ""
+              from datetime import datetime, timezone
+              return ("credit used up (the credit ledger: empty until "
+                      + datetime.fromtimestamp(until, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+                      + "; a top-up or a wrong refusal is cleared by a paid run that began after the refusal, or by "
+                      "`credit_ledger.py read --credit <id> --left <usd>`)")
+
+
           def should_fall_back(res: dict) -> bool:
-              """True when a run ended on a usage limit, a credit or a sign-in failure, so the next key may work."""
+              """True when a run ended on a usage limit, a credit or a sign-in failure, so the next key may work. A plan's limit
+              met partway ends the CLI's result with is_error, api_error_status 429 and the limit message as `result`; the 429
+              alone also counts (2026-12-02), so a wording not seen yet still moves on."""
               if not isinstance(res, dict) or res.get("structured_output") or not res.get("is_error"):
                   return False
-              return bool(FALL_BACK.search(str(res.get("result") or res.get("subtype") or ""))) or not res.get("num_turns")
+              return (bool(FALL_BACK.search(str(res.get("result") or res.get("subtype") or ""))) or not res.get("num_turns")
+                      or res.get("api_error_status") == 429)
 
 
           # A copy of scripts/accounts/api_credits.py HOST_PREFIXES and HOST_NAMES (this file is fetched alone in GitHub Actions;
@@ -1447,7 +1526,14 @@ jobs:
                   "model_usage": {m: {k: v for k, v in x.items() if isinstance(v, (int, float))} for m, x in mu.items()},
                   **tok, "cost_reported_usd": round(cost, 6) if isinstance(cost, (int, float)) else None,
                   "cost_priced_usd": priced(mu), "turns": res.get("num_turns"), "duration_ms": res.get("duration_ms"),
-                  "is_error": bool(res.get("is_error")), "subtype": str(res.get("subtype") or "")[:40] or None,
+                  "is_error": bool(res.get("is_error")),
+                  # the credit ledger's evidence (2026-11-30, credits-first build; mac_usage.row has the same): the proven credit
+                  # refusal (final result is_error, api_error_status 400, "Credit balance is too low") is credit_balance, a key
+                  # refused with HTTP 401 or 403 auth_error; credit_ledger.sql counts only these, never any error at no cost
+                  "subtype": ("credit_balance" if res.get("is_error") and res.get("api_error_status") == 400
+                              and re.search(r"credit balance (is )?too low", str(res.get("result") or ""), re.I)
+                              else "auth_error" if res.get("is_error") and res.get("api_error_status") in (401, 403)
+                              else str(res.get("subtype") or "")[:40] or None),
                   "tried": [t.split(":")[0][:40] for t in tried][:20] + [entry["name"][:40]],
               }
 
@@ -1510,25 +1596,37 @@ jobs:
               cap = float(environ.get("KEY_ROOM_CAP") or 1.0)
               tried, res, fetched = [], None, []
               entries = chain(environ, notes=tried)
+              warned = order_warning(entries)
+              if warned:
+                  say(f"::warning::key-chain: {warned}")
 
-              def shared(e):
+              def shared_all():
                   if not fetched:
                       got, why = readings()
                       fetched.append(got)
-                      say("key-chain: shared readings " + (f"unavailable ({why})" if got is None else f"for {len(got)} plans"))
-                  return (fetched[0] or {}).get(ACCOUNTS.get(e["name"]) or "")
+                      say("key-chain: shared readings " + (f"unavailable ({why})" if got is None else f"for {len(got)} plans and credits"))
+                  return fetched[0] or {}
+
+              def shared(e):
+                  return shared_all().get(ACCOUNTS.get(e["name"]) or "")
               for i, e in enumerate(entries):
                   token = environ.get(e["env"]) or ""
                   if not token:
                       tried.append(f"{e['name']}: no {e['env']} secret")
                       continue
+                  if e["kind"] == "api":
+                      why = credit_used_up(shared_all().get(credit_account(e["name"])), time.time() if now is None else now)
+                      if why:
+                          tried.append(f"{e['name']}: skipped, {why}")
+                          say(f"key-chain: {tried[-1]}")
+                          continue
                   if e["check"] == "room":
                       clock = time.time() if now is None else now
                       s = shared(e) if e["name"] in ACCOUNTS else None  # a key added by CLAUDE_KEY_CHAIN has no shared reading
                       age = f"{(clock - s['at']) / 60:.0f} min old" if s else ""
                       why = None
                       if shared_usable(s, clock, SHARED_MAX_S):
-                          # a shared reading never says extra usage is off, so the 97% cap; when only that cap would skip the
+                          # a shared reading never says extra usage is off, so the 98% cap; when only that cap would skip the
                           # key, a turn reads its real setting, as before
                           first = room_reason(s, min(cap, EXTRA_ON_CAP))
                           if not first or room_reason(s, cap):
@@ -1577,6 +1675,9 @@ jobs:
                             f"{'' if os.environ.get(e['env']) else ' - not set'}")
                   for n in notes:
                       print(n)
+                  warned = order_warning(chain())
+                  if warned:
+                      print(f"::warning::key-chain: {warned}")
                   return 0
               if argv[:1] != ["run"] or "--" not in argv:
                   print(__doc__)
@@ -1603,6 +1704,7 @@ jobs:
           if __name__ == "__main__":
               sys.exit(main())
           KEYCHAIN
+          # <<< generated
           # A PR whose only reviewed files are agent rules gets the rule review alone (next step reuses key_chain.py).
           # A reused pass (code_mode=reuse: only clean merges of the base since the last passed round) runs nothing.
           if [ "$CODE" != "false" ] && [ "$CODE_MODE" != "reuse" ]; then
@@ -1618,11 +1720,12 @@ jobs:
         if: steps.pr.outputs.go != 'false' && steps.scope.outputs.skip != 'true' && steps.scope.outputs.missing_token != 'true' && steps.scope.outputs.rules == 'true' && steps.scope.outputs.rule_mode != 'reuse'
         continue-on-error: true
         env:
-          CLAUDE_CODE_OAUTH_TOKEN_WORK: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_WORK }}
-          CLAUDE_CODE_OAUTH_TOKEN_WORKMAX: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_WORKMAX }}
+          # >>> generated by scripts/claude-keys/embed.py from scripts/accounts/plans.json (env)
+          CLAUDE_CODE_OAUTH_TOKEN_NARATHIP_TEAM: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_NARATHIP_TEAM }}
+          CLAUDE_CODE_OAUTH_TOKEN_NARATHIP_ULTRA: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_NARATHIP_ULTRA }}
           CLAUDE_CODE_OAUTH_TOKEN_HELLO_TEAM: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_HELLO_TEAM }}
           CLAUDE_CODE_OAUTH_TOKEN_HELLO_ULTRA: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_HELLO_ULTRA }}
-          CLAUDE_CODE_OAUTH_TOKEN_NUEYDADDY: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_NUEYDADDY }}
+          CLAUDE_CODE_OAUTH_TOKEN_NUEYDADDY_ULTRA: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_NUEYDADDY_ULTRA }}
           CLAUDE_CODE_OAUTH_TOKEN_AGENTS_TEAM: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_AGENTS_TEAM }}
           CLAUDE_CODE_OAUTH_TOKEN_AGENTS_ULTRA: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_AGENTS_ULTRA }}
           CLAUDE_CODE_OAUTH_TOKEN_ROUTINES_TEAM: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_ROUTINES_TEAM }}
@@ -1633,16 +1736,17 @@ jobs:
           CLAUDE_CODE_OAUTH_TOKEN_MAINTENANCE_ULTRA: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_MAINTENANCE_ULTRA }}
           CLAUDE_CODE_OAUTH_TOKEN_WORKERS_TEAM: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_WORKERS_TEAM }}
           CLAUDE_CODE_OAUTH_TOKEN_WORKERS_ULTRA: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN_WORKERS_ULTRA }}
-          ANTHROPIC_API_KEY_CONSOLE_TEAM: ${{ secrets.ANTHROPIC_API_KEY_CONSOLE_TEAM }}
+          ANTHROPIC_API_KEY_CONSOLE_NARATHIP_TEAM: ${{ secrets.ANTHROPIC_API_KEY_CONSOLE_NARATHIP_TEAM }}
           ANTHROPIC_API_KEY_CONSOLE_HELLO_ULTRA: ${{ secrets.ANTHROPIC_API_KEY_CONSOLE_HELLO_ULTRA }}
-          ANTHROPIC_API_KEY_CONSOLE_NUEYDADDY: ${{ secrets.ANTHROPIC_API_KEY_CONSOLE_NUEYDADDY }}
+          ANTHROPIC_API_KEY_CONSOLE_NUEYDADDY_ULTRA: ${{ secrets.ANTHROPIC_API_KEY_CONSOLE_NUEYDADDY_ULTRA }}
           ANTHROPIC_API_KEY_CONSOLE_AGENTS_ULTRA: ${{ secrets.ANTHROPIC_API_KEY_CONSOLE_AGENTS_ULTRA }}
           ANTHROPIC_API_KEY_CONSOLE_ROUTINES_ULTRA: ${{ secrets.ANTHROPIC_API_KEY_CONSOLE_ROUTINES_ULTRA }}
           ANTHROPIC_API_KEY_CONSOLE_TEST_ULTRA: ${{ secrets.ANTHROPIC_API_KEY_CONSOLE_TEST_ULTRA }}
           ANTHROPIC_API_KEY_CONSOLE_MAINTENANCE_ULTRA: ${{ secrets.ANTHROPIC_API_KEY_CONSOLE_MAINTENANCE_ULTRA }}
           ANTHROPIC_API_KEY_CONSOLE_WORKERS_ULTRA: ${{ secrets.ANTHROPIC_API_KEY_CONSOLE_WORKERS_ULTRA }}
-          ANTHROPIC_API_KEY_CONSOLE_WORK: ${{ secrets.ANTHROPIC_API_KEY_CONSOLE_WORK }}
-          ANTHROPIC_API_KEY_CONSOLE: ${{ secrets.ANTHROPIC_API_KEY_CONSOLE }}
+          ANTHROPIC_API_KEY_CONSOLE_NARATHIP_ULTRA: ${{ secrets.ANTHROPIC_API_KEY_CONSOLE_NARATHIP_ULTRA }}
+          ANTHROPIC_API_KEY_CONSOLE_NUEYPRAP_ULTRA: ${{ secrets.ANTHROPIC_API_KEY_CONSOLE_NUEYPRAP_ULTRA }}
+          # <<< generated
           CLAUDE_KEY_CHAIN: ${{ vars.CLAUDE_KEY_CHAIN }}
           CLAUDE_USAGE_KEY: ${{ secrets.CLAUDE_USAGE_KEY }}
           JOBQ_USAGE_CI_KEY: ${{ secrets.JOBQ_USAGE_CI_KEY }}
@@ -1808,8 +1912,10 @@ jobs:
           if env.get("SKIP") == "true":
               verdict, lines = "skip", [f"Skipped: {env.get('REASON')}. No Claude usage."]
           elif env.get("MISSING_TOKEN") == "true":
-              verdict, lines = "fail", ["**Could not review:** this repository has no `CLAUDE_CODE_OAUTH_TOKEN_WORK`, "
-                                        "`CLAUDE_CODE_OAUTH_TOKEN_WORKMAX`, `CLAUDE_CODE_OAUTH_TOKEN_HELLO_TEAM`, `CLAUDE_CODE_OAUTH_TOKEN_HELLO_ULTRA`, `CLAUDE_CODE_OAUTH_TOKEN_NUEYDADDY`, `CLAUDE_CODE_OAUTH_TOKEN_AGENTS_TEAM`, `CLAUDE_CODE_OAUTH_TOKEN_AGENTS_ULTRA`, `CLAUDE_CODE_OAUTH_TOKEN_ROUTINES_TEAM`, `CLAUDE_CODE_OAUTH_TOKEN_ROUTINES_ULTRA`, `CLAUDE_CODE_OAUTH_TOKEN_TEST_TEAM`, `CLAUDE_CODE_OAUTH_TOKEN_TEST_ULTRA`, `CLAUDE_CODE_OAUTH_TOKEN_MAINTENANCE_TEAM`, `CLAUDE_CODE_OAUTH_TOKEN_MAINTENANCE_ULTRA`, `CLAUDE_CODE_OAUTH_TOKEN_WORKERS_TEAM`, `CLAUDE_CODE_OAUTH_TOKEN_WORKERS_ULTRA`, `ANTHROPIC_API_KEY_CONSOLE_WORK`, `ANTHROPIC_API_KEY_CONSOLE` or `ANTHROPIC_API_KEY_CONSOLE_<org>` Actions secret. Set it (nuey-skills `scripts/second-reviewer/set-secrets.sh`), then re-run this job."]
+              verdict, lines = "fail", ["**Could not review:** this repository has no key secret of the key chain (a "
+                                        "`CLAUDE_CODE_OAUTH_TOKEN_<account>` or `ANTHROPIC_API_KEY_CONSOLE<_org>` Actions secret that nuey-skills "
+                                        "`scripts/accounts/plans.json` names). Set one (nuey-skills `scripts/second-reviewer/set-secrets.sh`), "
+                                        "then re-run this job."]
           else:
               if env.get("CODE") != "false" and env.get("CODE_MODE") == "reuse":
                   runs.append(("code", "pass", [reused], {}, None, ""))
