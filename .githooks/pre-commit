@@ -19,4 +19,25 @@ if [ "$ss_rc" != 0 ]; then
   exit 1
 fi
 # <<< secret-scan <<<
+# >>> jobq-steps >>>
+# Managed by nuey-skills scripts/jev-gate/install.py; edits inside these markers are overwritten.
+# A job's run says how many steps its job has before it commits: a job has no time limit, and that number going down is
+# how the job queue sees that it is moving. The installed jobq is asked, and only its exit 3 refuses the commit. Not a
+# job's run, no jobq, no answer in 40 seconds or any other fault: the commit goes on. JOBQ_STEPS_CHECK=off turns it off.
+if [ -n "${JOBQ_ATTEMPT:-}" ] && [ -n "${JOBQ_JOB_ID:-}" ]; then
+  steps_rc=0
+  python3 -I -c 'import os, shutil, subprocess, sys
+if os.environ.get("JOBQ_STEPS_CHECK", "").strip().lower() in ("off", "0", "no"):
+    sys.exit(0)
+jobq = shutil.which("jobq") or os.path.expanduser("~/.local/bin/jobq")
+p = subprocess.run([jobq, "steps", os.environ["JOBQ_JOB_ID"], "--check"], stdin=subprocess.DEVNULL,
+                   stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=40)
+if p.returncode in (0, 3):
+    sys.stdout.buffer.write(p.stdout)
+sys.exit(3 if p.returncode == 3 else 0)' >&2 2>/dev/null || steps_rc=$?
+  if [ "$steps_rc" = 3 ]; then
+    exit 1
+  fi
+fi
+# <<< jobq-steps <<<
 exit 0
