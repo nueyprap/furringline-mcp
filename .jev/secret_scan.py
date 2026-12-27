@@ -34,6 +34,18 @@ from the index (the version being committed), the push and CI scans from the com
 download runs) into a private temp folder and runs `trufflehog filesystem` on it: `trufflehog git` has
 no staged option. The temp folder is removed afterwards.
 
+Where it works (2026-12-20): never in the caller's TMPDIR or /tmp, which a worker's quota can fill while df still
+shows room. Each scan makes one folder of its own under `<git common dir>/secret-scan-tmp/` (SECRET_SCAN_TMPDIR names
+another base), holds the staged copies and the shape-check values there, gives it to TruffleHog as its TMPDIR
+and removes it when the scan ends, also on a failure. The next scan removes a
+folder older than a day that a killed scan left. A scan that fails for want of room says so in plain words, with the
+folder and its free space (exit 2).
+
+What TruffleHog reads (2026-12-25): a view of the repo in that folder (scan_view: a bare repo whose object files are
+hard links to the repo's), read in place, not the full clone TruffleHog makes by itself. For nuey-skills that clone
+took 1.3 GB of memory and wrote 2.3 GB for each push, and eight pushes at once pushed the hetzner server to its memory
+stop. Where no view can be made, TruffleHog clones as before.
+
 TruffleHog's word filter is off (results filtered_unverified, 2026-11-18): it dropped an unconfirmed match whose
 text holds an English word, for every key type. Every scan also runs our own check for the exact shapes of GitHub's
 tokens (GITHUB_TOKEN_PATTERN, 2026-11-17): a token TruffleHog did not report goes back to TruffleHog alone, so its
@@ -45,6 +57,8 @@ Standard library only; Python 3.9+.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import errno
 import hashlib
 import http.client
 import json
@@ -53,11 +67,17 @@ import os
 import platform
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
 import tempfile
 import time
+
+try:
+    import fcntl
+except ImportError:   # Windows: no locks; the sweep then goes by age alone
+    fcntl = None
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -97,6 +117,7 @@ BUDGET_RELEASE, BUDGET_TOKEN, BUDGET_LAYER = 60, 30, 90
 ALLOW_FILE = ".jev/secret-scan-allow.json"
 ZERO = "0" * 40
 SCAN_TIMEOUT = 600
+DEFAULT_FETCH_TIMEOUT = 60  # fetch_default_branch: 0.4 s in a cloud session (26 Dec 2026)
 FAIL_EXIT = 183  # trufflehog --fail exit code when results are found
 NAME = "secret-scan"
 VERSION_STAMP = ".version-checked"  # next to our pinned binary: "<size> <mtime_ns> <version>" of the last check
@@ -104,6 +125,245 @@ VERSION_STAMP = ".version-checked"  # next to our pinned binary: "<size> <mtime_
 
 def say(msg):
     print(f"{NAME}: {msg}", file=sys.stderr)
+
+
+# --------------------------------------------------------------------------- work folder (2026-12-20)
+# On 2026-12-20 the XPS's /tmp (a tmpfs with a per-user quota) was full of reviewers' probe folders and a push scan
+# failed: TruffleHog's clone got "Disk quota exceeded" while df still showed 2.2 GB free. So the scan works on the
+# repo's own disk, in a folder made for the run, and never chooses a folder by its free space (a quota hides there).
+
+WORK_BASE_ENV = "SECRET_SCAN_TMPDIR"   # another base folder for the run folders
+WORK_BASE_NAME = "secret-scan-tmp"     # default base: <git common dir>/secret-scan-tmp
+WORK_PREFIX = "secret-scan-run-"       # only folders with this name are ever swept, also in a shared base
+WORK_STALE = 24 * 3600                 # a run folder this old (seconds) was left by a killed scan
+WORK_MARK = ".secret-scan-run"         # made in every run folder; the sweep removes only folders holding it
+# glibc's and Go's wordings (Go's are lower case) and macOS's "Disc quota exceeded"; matched in any case
+NO_ROOM_TEXT = ("no space left on device", "disk quota exceeded", "disc quota exceeded")
+NO_ROOM_ERRNO = {errno.ENOSPC, getattr(errno, "EDQUOT", errno.ENOSPC)}
+_work = None   # this scan's own folder while work_folder() holds it, else None (the tempfile default)
+
+
+def _size(n):
+    if n >= 10 ** 9:
+        return f"{n / 10 ** 9:.1f} GB"
+    if n >= 10 ** 6:
+        return f"{n // 10 ** 6} MB"
+    return f"{n // 1000} KB"
+
+
+def free_space(folder):
+    """The free space in folder (or its nearest existing parent) as "120 MB", or "unknown space"."""
+    path = os.path.abspath(folder)
+    while not os.path.isdir(path) and os.path.dirname(path) != path:
+        path = os.path.dirname(path)
+    try:
+        return _size(shutil.disk_usage(path).free)
+    except OSError:
+        return "unknown space"
+
+
+class NoRoom(RuntimeError):
+    """The scan could not run for want of room in its work folder (the disk or its quota is full)."""
+
+    def __init__(self, folder=None, env=WORK_BASE_ENV):
+        super().__init__("no room")
+        self.folder, self.env = folder, env
+
+    def __str__(self):
+        folder = self.folder or tempfile.gettempdir()
+        return (f"no room to work in {folder} ({free_space(folder)} free there; the disk or its quota is full). "
+                f"Set {self.env} to a folder on a disk with room and run again, or free space on that disk (disk-budget "
+                f"skill); never delete another run's folders.")
+
+
+def no_room_in(stderr):
+    """True when TruffleHog's log says it had no room: the words in the msg or error field of a JSON record, or in a
+    plain line such as git's "fatal: write error: ...", in any case."""
+    for line in (stderr or "").splitlines():
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            rec = None
+        texts = [rec.get("msg"), rec.get("error")] if isinstance(rec, dict) else [line]
+        if any(t in str(x).lower() for x in texts if x is not None for t in NO_ROOM_TEXT):
+            return True
+    return False
+
+
+def raise_if_timed_out_for_room(exc):
+    """NoRoom when a TruffleHog run that timed out had logged that it had no room before it was stopped (the log
+    subprocess.run kept on the timeout is bytes)."""
+    err = exc.stderr
+    if isinstance(err, bytes):
+        err = err.decode("utf-8", "replace")
+    if no_room_in(err):
+        raise NoRoom() from exc
+
+
+def raise_if_no_room(out):
+    """NoRoom when TruffleHog's log says it had no room, whatever its exit code: checked before any other test of
+    the run (a failure, a logged error, results it could not read, a scan that read nothing)."""
+    if no_room_in(out.stderr):
+        raise NoRoom()
+
+
+def tool_env():
+    """The environment for a TruffleHog run: TMPDIR is this scan's folder (Go's os.TempDir reads it)."""
+    return dict(os.environ, TMPDIR=_work) if _work else None
+
+
+def common_dir(repo):
+    """The repo's git common dir, resolved (one for all its worktrees)."""
+    # Popen, like export_blobs: tests that stand in for TruffleHog replace subprocess.run alone
+    # bytes: text mode would turn a carriage return in the path into a newline
+    proc = subprocess.Popen(["git", "-C", str(repo), "rev-parse", "--git-common-dir"], stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE)
+    out, err = proc.communicate()
+    if proc.returncode != 0:
+        raise RuntimeError(f"git rev-parse --git-common-dir failed: {err.decode(errors='replace').strip()[:300]}")
+    out = os.fsdecode(out[:-1] if out.endswith(b"\n") else out)   # only git's newline: a path may end in a space
+    return (Path(repo) / out).resolve()
+
+
+def work_base(repo):
+    base = os.environ.get(WORK_BASE_ENV)
+    if base:
+        return os.path.abspath(os.path.expanduser(base))
+    return str(common_dir(repo) / WORK_BASE_NAME)
+
+
+def lock_run(path):
+    """Take the lock a live scan holds on its run folder for as long as it runs: an open descriptor of the folder
+    with flock (released when the scan ends or its process dies). None when it is held by another scan; True where
+    there are no locks. The descriptor is not passed to child processes (Python opens it close-on-exec)."""
+    if fcntl is None:
+        return True
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return None
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        os.close(fd)
+        return None
+    return fd
+
+
+def unlock_run(lock):
+    if lock is not None and lock is not True:
+        os.close(lock)
+
+
+def _writable(path):
+    with contextlib.suppress(OSError):
+        if not os.path.islink(path):
+            os.chmod(path, stat.S_IMODE(os.lstat(path).st_mode) | stat.S_IRWXU)
+
+
+def remove_run(path):
+    """Remove a run folder (at the scan's end and in the sweep), its WORK_MARK last: a scan killed while removing it
+    leaves a folder the next sweep still knows as its own. What rmtree leaves (a folder without write or enter
+    right) is made writable and tried again, as testplan.remove_scratch does."""
+    def rest():
+        try:
+            return [n for n in os.listdir(path) if n != WORK_MARK]
+        except OSError:
+            return None
+
+    def clear():
+        for name in rest() or ():
+            p = os.path.join(path, name)
+            if os.path.isdir(p) and not os.path.islink(p):
+                shutil.rmtree(p, ignore_errors=True)
+            else:
+                with contextlib.suppress(OSError):
+                    os.unlink(p)
+
+    clear()
+    if rest() != []:
+        _writable(path)
+        for d, subs, _files in os.walk(path, followlinks=False):
+            for s in subs:   # before os.walk goes into it, so a folder with no read or enter right opens
+                _writable(os.path.join(d, s))
+        clear()
+    if rest() == []:
+        with contextlib.suppress(OSError):
+            os.unlink(os.path.join(path, WORK_MARK))
+        with contextlib.suppress(OSError):
+            os.rmdir(path)
+
+
+def sweep_stale(base, now=None):
+    """Remove run folders older than WORK_STALE that a killed scan left in base (never anything else: a folder
+    without the WORK_MARK a scan makes, also one named like ours in a shared SECRET_SCAN_TMPDIR, is kept unless it is
+    empty, as a scan killed before writing its mark leaves it). A folder
+    whose scan still runs (one suspended for a day, say) holds its lock, so it is kept."""
+    now = time.time() if now is None else now
+    try:
+        names = os.listdir(base)
+    except OSError:
+        return
+    for name in names:
+        path = os.path.join(base, name)
+        try:
+            st = os.lstat(path)
+        except OSError:
+            continue
+        if name.startswith(WORK_PREFIX) and os.path.isdir(path) and not os.path.islink(path) \
+                and now - st.st_mtime > WORK_STALE:
+            lock = lock_run(path)
+            if lock is None:
+                continue
+            try:
+                if os.path.isfile(os.path.join(path, WORK_MARK)):
+                    remove_run(path)
+                else:   # a scan killed before its mark: an empty folder, removed; one holding anything is not ours
+                    with contextlib.suppress(OSError):
+                        os.rmdir(path)
+            finally:
+                unlock_run(lock)
+
+
+def make_base(base):
+    """Make the base folder. The default one, in the git common dir, gets that folder's own mode, so a repo shared
+    with a group (core.sharedRepository) lets every member make run folders there; another base is made private.
+    Each run folder is private (mkdtemp makes it 0700)."""
+    os.makedirs(base, 0o700, exist_ok=True)
+    if not os.environ.get(WORK_BASE_ENV):
+        with contextlib.suppress(OSError):   # a base another user made is theirs to set
+            mode = stat.S_IMODE(os.stat(os.path.dirname(base)).st_mode) | stat.S_IRWXU
+            if stat.S_IMODE(os.stat(base).st_mode) != mode:
+                os.chmod(base, mode)
+
+
+@contextlib.contextmanager
+def work_folder(repo):
+    """Hold a folder made for this scan under work_base(repo) as _work, and remove it when the scan ends. A failure
+    for want of room (TruffleHog said so, or errno ENOSPC or EDQUOT) becomes NoRoom naming the base folder."""
+    global _work
+    base = work_base(repo)
+    run = lock = None
+    try:
+        make_base(base)
+        sweep_stale(base)
+        run = tempfile.mkdtemp(prefix=WORK_PREFIX, dir=base)
+        open(os.path.join(run, WORK_MARK), "w").close()
+        lock = lock_run(run)
+        _work = run
+        yield run
+    except NoRoom as exc:
+        exc.folder = exc.folder or base
+        raise
+    except OSError as exc:
+        if exc.errno in NO_ROOM_ERRNO:
+            raise NoRoom(base) from exc
+        raise
+    finally:
+        _work = None
+        if run:
+            remove_run(run)
+        unlock_run(lock)
 
 
 # --------------------------------------------------------------------------- binary
@@ -227,6 +487,8 @@ def download(url, dest, headers=None, timeout=None, delays=None, sleep=time.slee
             if exc.code < 500 and exc.code not in (408, 429):
                 raise DownloadError(f"{last} for {url.split('?')[0]}") from None
         except (urllib.error.URLError, OSError, TimeoutError, http.client.HTTPException) as exc:  # a cut-off body too
+            if getattr(exc, "errno", None) in NO_ROOM_ERRNO:
+                raise   # a full disk: no retry helps; install_binary says so
             last = str(getattr(exc, "reason", "") or exc or type(exc).__name__)[:120]
     raise DownloadError(f"{last} after {tries} tries for {url.split('?')[0]}")
 
@@ -291,6 +553,15 @@ def install_binary(fetch=download):
     if not plat:
         raise RuntimeError(f"no pinned TruffleHog build for {platform.system()} {platform.machine()}")
     target_dir = install_dir()
+    try:
+        return _install_into(fetch, plat, target_dir)
+    except OSError as exc:
+        if exc.errno in NO_ROOM_ERRNO:
+            raise NoRoom(str(target_dir.parent), "SECRET_SCAN_HOME") from exc
+        raise
+
+
+def _install_into(fetch, plat, target_dir):
     target = target_dir / "trufflehog"
     target_dir.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=str(target_dir.parent), prefix=".dl-") as tmp:
@@ -349,6 +620,40 @@ def default_branch_ref(repo, remote):
     return None
 
 
+def fetch_default_branch(repo, remote, timeout=DEFAULT_FETCH_TIMEOUT):
+    """The remote's default branch, brought into a clone that has no ref for it; its ref, or None with the reason said.
+
+    A Claude cloud session's clone holds one remote ref, its own branch's. With no default branch a push has no base,
+    so the scan read all 5,341 commits and ran into its 10-minute limit (26 Dec 2026). remote may be a URL (a push to
+    one names no remote): nothing is fetched for that."""
+    if git(repo, "remote", "get-url", remote, check=False) is None:
+        return None
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    until = time.monotonic() + timeout
+
+    def run(*args):
+        out = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True, env=env,
+                             stdin=subprocess.DEVNULL, timeout=max(0, until - time.monotonic()))
+        if out.returncode != 0:
+            raise RuntimeError((out.stderr.strip().splitlines() or ["git failed"])[-1][:200])
+        return out.stdout
+
+    try:
+        head = re.search(r"^ref: refs/heads/(\S+)\tHEAD$", run("ls-remote", "--symref", remote, "HEAD"), re.M)
+        if not head:
+            raise RuntimeError("the remote names no default branch")
+        ref = f"refs/remotes/{remote}/{head[1]}"
+        run("fetch", "-q", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", remote,
+            f"+refs/heads/{head[1]}:{ref}")
+        run("symbolic-ref", f"refs/remotes/{remote}/HEAD", ref)
+    except (RuntimeError, OSError, subprocess.SubprocessError) as exc:
+        why = f"no answer in {timeout}s" if isinstance(exc, subprocess.TimeoutExpired) else exc
+        say(f"this clone has no default branch of {remote} and it could not be fetched ({why}); "
+            "a new branch is scanned with its whole history.")
+        return None
+    return ref
+
+
 def rev_list(repo, head, exclude):
     out = git(repo, "rev-list", head, "--not", *exclude) if exclude else git(repo, "rev-list", head)
     return [line for line in (out or "").splitlines() if line]
@@ -357,7 +662,7 @@ def rev_list(repo, head, exclude):
 def push_ranges(repo, refs_text, remote="origin"):
     """[(since or None, head sha, set of added commits)] for a pre-push stdin. Only commits on no remote ref."""
     ranges = []
-    default = default_branch_ref(repo, remote)
+    default = default_branch_ref(repo, remote) or fetch_default_branch(repo, remote)
     for line in refs_text.splitlines():
         parts = line.split()
         if len(parts) != 4:
@@ -437,9 +742,167 @@ def parse_findings(stdout, base_dir=None, all_results=False):
 RESULTS = "--results=verified,unknown,unverified,filtered_unverified"
 
 
-def scan_cmd(binary, repo, since=None, head=None):
-    cmd = [binary, "git", f"file://{Path(repo).resolve()}", "--json", "--no-update", "--no-ignore-tag",
+# The scan's view of the repo (2026-12-25). `trufflehog git file://<repo>` clones the whole history before it reads the
+# few commits of a push. The view gives it the same objects with no copy, and it reads them in place.
+VIEW_REF = "refs/heads/scan"
+PACK_FILES = (".pack", ".idx", ".rev")
+_LOOSE_DIR = re.compile(r"[0-9a-f]{2}")
+_LOOSE_FILE = re.compile(r"[0-9a-f]{38}")   # SHA-1 only: TruffleHog's own reader knows no other
+# A hook's git variables point at the repo it runs for; in the view they would lead git back there.
+REPO_ENV = ("GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_OBJECT_DIRECTORY",
+            "GIT_ALTERNATE_OBJECT_DIRECTORIES", "GIT_PREFIX", "GIT_SHALLOW_FILE", "GIT_GRAFT_FILE")
+
+
+class NoView(Exception):
+    """This repo gets no view; the reason, in plain words. TruffleHog then clones it."""
+
+
+def object_dirs(objects):
+    """The repo's object folder and every one it borrows from (objects/info/alternates, also theirs)."""
+    todo, seen = [Path(objects).resolve()], []
+    while todo:
+        folder = todo.pop(0)
+        if folder in seen:
+            continue
+        seen.append(folder)
+        try:
+            lines = (folder / "info" / "alternates").read_text(encoding="utf-8", errors="surrogateescape").splitlines()
+        except FileNotFoundError:
+            continue
+        todo += [(folder / line).resolve() for line in lines if line and not line.startswith("#")]
+    return seen
+
+
+def link_objects(folder, dest):
+    """Hard-link every pack and loose object of one object folder into dest."""
+    with contextlib.suppress(FileNotFoundError):
+        for name in sorted(os.listdir(folder / "pack")):
+            if name.startswith("pack-") and name.endswith(PACK_FILES):
+                _link(folder / "pack" / name, dest / "pack" / name)
+    for sub in sorted(n for n in os.listdir(folder) if _LOOSE_DIR.fullmatch(n)):
+        (dest / sub).mkdir(exist_ok=True)
+        for name in os.listdir(folder / sub):
+            if _LOOSE_FILE.fullmatch(name):
+                _link(folder / sub / name, dest / sub / name)
+
+
+def _link(src, dst):
+    with contextlib.suppress(FileExistsError):   # the same object in two folders
+        os.link(src, dst)
+
+
+def is_partial(folders):
+    """A clone made with a filter: some file versions are only on its remote (git marks such packs .promisor)."""
+    for folder in folders:
+        with contextlib.suppress(OSError):
+            if any(n.endswith(".promisor") for n in os.listdir(folder / "pack")):
+                return True
+    return False
+
+
+def fetch_range(repo, view, since, head, timeout):
+    """A partial clone: bring the file versions the range's own git log reads (before and after, each changed file)
+    here in one fetch, the one git itself makes for a missing object. Such a clone lacks nearly all
+    of the history's file versions (161,612 in nuey-skills), and TruffleHog's own clone asked for every one of them:
+    the push of 26 Dec 2026 ran into the 10-minute limit. The view says what is missing: it has no remote, so asking
+    it fetches nothing. Only that is asked for: one version the remote does not have (this push's own) fails the whole
+    fetch. A fetch that fails leaves them missing, and the read of the view says so."""
+    until = time.monotonic() + timeout
+
+    def run(*args, given=None, at=repo, env=None):
+        try:
+            return subprocess.run(["git", "-C", str(at), *args], input=given, capture_output=True, text=True,
+                                  errors="surrogateescape", timeout=max(0, until - time.monotonic()),
+                                  env={**(env or os.environ), "GIT_TERMINAL_PROMPT": "0"})
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"fetching the range's missing files timed out after {timeout:.0f}s") from None
+
+    raw = run("log", "--raw", "-c", "--no-abbrev", "--no-renames", "--full-history", "--format=", f"{since}..{head}").stdout
+    want = set()
+    for line in raw.splitlines():
+        # a colon for each parent, a mode for each version (each parent's, then the commit's), its blob, the status;
+        # -c lists a merge's own changes, which the GitHub token check reads (--cc)
+        parts = line.split("\t", 1)[0].lstrip(":").split() if line.startswith(":") else []
+        n = len(parts) // 2
+        want |= {oid for mode, oid in zip(parts[:n], parts[n:2 * n])
+                 if oid.strip("0") and mode != "160000"}   # not a submodule's commit
+    have = run("cat-file", "--batch-check", at=view, env=view_env(), given="".join(f"{o}\n" for o in sorted(want)))
+    want = [line.split()[0] for line in have.stdout.splitlines() if line.endswith(" missing")]
+    if want:
+        remote = (run("config", "--get-regexp", r"^remote\..*\.promisor$").stdout.split() or [""])[0]
+        run("-c", "fetch.negotiationAlgorithm=noop", "fetch", "-q",
+            remote[len("remote."):-len(".promisor")] or "origin", "--no-tags", "--no-write-fetch-head",
+            "--recurse-submodules=no", "--filter=blob:none", "--stdin", given="".join(f"{o}\n" for o in want))
+
+
+def view_env():
+    return {k: v for k, v in (tool_env() or os.environ).items() if k not in REPO_ENV}
+
+
+def scan_view(repo, since, head, timeout=SCAN_TIMEOUT):
+    """A bare repo in this scan's folder that holds the repo's objects as hard links and one branch at head: what
+    TruffleHog reads in place of a clone. Hard links, so a `git gc` in the repo during the scan takes nothing away, and
+    removing the view leaves the repo's own files. Only for a range (since and head); NoView says why there is none.
+
+    The range is read through once here with the git log TruffleHog 3.99.7 runs (--patch --full-history, no merge diffs),
+    because TruffleHog does not say so when its own stops halfway: a view with an object missing must never pass as a
+    clean scan. Reading past timeout refuses; run_trufflehog gives this read and TruffleHog one limit between them.
+
+    A partial clone first fetches what the range needs (fetch_range). When a part of it still cannot be read, the scan
+    refuses: TruffleHog's own clone would ask the remote for the whole history. A shallow clone's view ends where the
+    clone does (its `shallow` file)."""
+    if not (_work and since and head):
+        raise NoView("not a range of commits")
+    until = time.monotonic() + timeout
+    common = common_dir(repo)
+    view = Path(tempfile.mkdtemp(prefix="view-", dir=_work))
+    try:
+        (view / "objects" / "pack").mkdir(parents=True)
+        ref = view / VIEW_REF
+        ref.parent.mkdir(parents=True)
+        ref.write_text(head + "\n", encoding="ascii")
+        (view / "HEAD").write_text(f"ref: {VIEW_REF}\n", encoding="ascii")
+        (view / "config").write_text("[core]\n\trepositoryformatversion = 0\n\tbare = true\n", encoding="ascii")
+        with contextlib.suppress(FileNotFoundError):
+            shutil.copyfile(common / "shallow", view / "shallow")
+        folders = object_dirs(common / "objects")
+        for folder in folders:
+            link_objects(folder, view / "objects")
+        partial = is_partial(folders)
+        if partial:
+            fetch_range(repo, view, since, head, timeout)
+            for folder in folders:   # again, for the pack the fetch added
+                link_objects(folder, view / "objects")
+    except OSError as exc:   # another disk (EXDEV), a disk without hard links, a file that went meanwhile
+        shutil.rmtree(view, ignore_errors=True)
+        if exc.errno in NO_ROOM_ERRNO:
+            raise NoRoom() from exc
+        raise NoView(f"its objects cannot be linked: {exc.strerror}") from exc
+    # Popen, like common_dir
+    proc = subprocess.Popen(["git", "-C", str(view), "log", "-p", "--full-history", "--no-ext-diff", "--no-textconv",
+                             "--format=%H", f"{since}..{head}"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                            env=view_env())
+    try:
+        rc = proc.wait(timeout=max(0, until - time.monotonic()))
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait()
+        raise RuntimeError(f"reading the range timed out after {timeout}s")
+    if rc != 0:
+        shutil.rmtree(view, ignore_errors=True)
+        if partial:
+            raise RuntimeError("the repo is a partial clone and the files this range needs could not be fetched from "
+                               "its remote; check the network and the sign-in (git fetch), then run again")
+        raise NoView("part of the range cannot be read there")
+    return view
+
+
+def scan_cmd(binary, repo, since=None, head=None, view=None):
+    """view: scan_view's folder, read in place (its config is ours, so it can be trusted); None: TruffleHog clones."""
+    cmd = [binary, "git", f"file://{view or Path(repo).resolve()}", "--json", "--no-update", "--no-ignore-tag",
            RESULTS, "--fail", "--fail-on-scan-errors"]
+    if view:
+        cmd += ["--bare", "--trust-local-git-config"]
     if since:
         cmd.append(f"--since-commit={since}")
     if head:
@@ -505,27 +968,65 @@ def added_lines(repo, since, head):
     return total
 
 
+# TruffleHog's own clean-up of old temp files, at its start and after the scan (main.go, 3.99.7). It first lists the
+# machine's processes, which fails now and then on a busy Mac ("cannot allocate memory"); no scanned file is involved.
+# It is only logged, so the exit code stays 0 or 183, also with --fail-on-scan-errors (main.go; seen in 19 real scans).
+# Whole messages, never a part of one: "error cleaning temp artifacts for legacy JSON" is another error.
+CLEAN_UP_ERRORS = {"error cleaning temporary artifacts", "error cleaning temp artifacts"}
+
+
+def scan_output(cmd, timeout, what, skip_paths=None, env=None, until=None):
+    """The finished TruffleHog run of cmd, once it logged no error; anything else raises. When the only errors it
+    logged are its own clean-up's (CLEAN_UP_ERRORS), it runs once more and that second run alone counts.
+    Errors about files skip_paths names (logged_errors) never count, in either run.
+
+    until: a time.monotonic() deadline both runs share; None gives each run the whole timeout."""
+    for last_try in (False, True):
+        try:
+            left = timeout if until is None else max(0, until - time.monotonic())
+            out = subprocess.run(cmd, capture_output=True, text=True, timeout=left, env=env or tool_env())
+        except subprocess.TimeoutExpired as exc:
+            raise_if_timed_out_for_room(exc)
+            raise RuntimeError(f"TruffleHog timed out after {timeout}s")
+        except OSError as exc:
+            if exc.errno in NO_ROOM_ERRNO:
+                raise NoRoom() from exc
+            raise RuntimeError(f"TruffleHog could not start: {exc}")
+        raise_if_no_room(out)
+        errors = logged_errors(out.stderr, skip_paths)
+        if out.returncode not in (0, FAIL_EXIT):
+            # stderr is TruffleHog's own log; show only its last error message, never stdout (results).
+            raise RuntimeError(f"TruffleHog exited {out.returncode}{': ' + errors[-1] if errors else ''}")
+        if not errors:
+            return out
+        if last_try or not CLEAN_UP_ERRORS.issuperset(errors):
+            # A file or archive it could not read is content it did not scan: never a pass (a live check that
+            # failed is not logged as an error; it is an `unknown` result instead).
+            raise RuntimeError(f"TruffleHog logged {len(errors)} scan error(s), so part of {what} was not read: "
+                               f"{errors[-1]}")
+        say("only TruffleHog's own clean-up failed; scanning once more.")
+
+
 def run_trufflehog(binary, repo, since=None, head=None, timeout=SCAN_TIMEOUT):
-    try:
-        out = subprocess.run(scan_cmd(binary, repo, since, head), capture_output=True, text=True, timeout=timeout)
-    except subprocess.TimeoutExpired:
-        raise RuntimeError(f"TruffleHog timed out after {timeout}s")
-    except OSError as exc:
-        raise RuntimeError(f"TruffleHog could not start: {exc}")
-    findings = parse_findings(out.stdout, all_results=True)
     changed = changed_paths(repo, since, head) if since and head else None
-    errors = logged_errors(out.stderr, (lambda path: path not in changed) if changed is not None else None)
-    if out.returncode not in (0, FAIL_EXIT):
-        # stderr is TruffleHog's own log; show only its last error message, never stdout (results).
-        raise RuntimeError(f"TruffleHog exited {out.returncode}{': ' + errors[-1] if errors else ''}")
-    if errors:
-        # A file or archive it could not read is content it did not scan: never a pass (a live check that
-        # failed is not logged as an error; it is an `unknown` result instead).
-        raise RuntimeError(f"TruffleHog logged {len(errors)} scan error(s), so part of the range was not read: "
-                           f"{errors[-1]}")
+    skip = (lambda path: path not in changed) if changed is not None else None
+    view = None
+    until = time.monotonic() + timeout   # one limit for the read-through and TruffleHog together
+    try:
+        view = scan_view(repo, since, head, timeout)
+    except NoView as exc:
+        if since and head and _work:
+            say(f"TruffleHog copies the whole repo for this scan ({exc}).")
+    try:
+        out = scan_output(scan_cmd(binary, repo, since, head, view), timeout, "the range", skip,
+                          view_env() if view else None, until)
+    finally:
+        if view:
+            shutil.rmtree(view, ignore_errors=True)
+    findings = parse_findings(out.stdout, all_results=True)
     if out.returncode == FAIL_EXIT and not findings:
         raise RuntimeError("TruffleHog reported results that could not be read")
-    # TruffleHog scans a fresh clone of the repo, so a commit no ref reaches would be read as nothing at all.
+    # A clone holds only what a ref reaches, so there a commit on no ref would be read as nothing at all.
     # Reading 0 bytes of a range that adds lines is a scan that did not happen, never a pass.
     if since and head and scanned_bytes(out.stderr) == 0 and added_lines(repo, since, head) > 0:
         raise RuntimeError("TruffleHog read nothing although the commits add lines (is the commit on a branch?)")
@@ -649,7 +1150,7 @@ def shape_scan_commits(repo, commits, raws=None):
            "-U0", "--root", "--text", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--cc",
            "--src-prefix=a/", "--dst-prefix=b/", "--format=%x00%H"]
     found, seen = [], set()
-    with tempfile.TemporaryFile() as ids, tempfile.TemporaryFile() as err:
+    with tempfile.TemporaryFile(dir=_work) as ids, tempfile.TemporaryFile(dir=_work) as err:
         ids.write(("\n".join(commits) + "\n").encode())
         ids.seek(0)
         proc = subprocess.Popen(cmd, stdin=ids, stdout=subprocess.PIPE, stderr=err)
@@ -712,15 +1213,24 @@ def shape_verdicts(binary, values, timeout=SCAN_TIMEOUT):
     and are removed after it, like the staged copies scan_staged makes (a killed process can leave it behind)."""
     if not values:
         return {}
-    with tempfile.TemporaryDirectory(prefix="secret-scan-shapes-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="secret-scan-shapes-", dir=_work) as tmp:
         folder = os.path.join(tmp, "values")
         os.mkdir(folder, 0o700)
         with open(os.path.join(folder, "values.txt"), "w", encoding="ascii") as fh:
             fh.write("".join(f"{v}\n" for v in sorted(set(values))))
         try:
-            out = subprocess.run(fs_scan_cmd(binary, folder), capture_output=True, text=True, timeout=timeout)
-        except (OSError, subprocess.SubprocessError):
+            out = subprocess.run(fs_scan_cmd(binary, folder), capture_output=True, text=True, timeout=timeout,
+                                 env=tool_env())
+        except OSError as exc:
+            if exc.errno in NO_ROOM_ERRNO:
+                raise NoRoom() from exc
             return {}
+        except subprocess.TimeoutExpired as exc:
+            raise_if_timed_out_for_room(exc)
+            return {}
+        except subprocess.SubprocessError:
+            return {}
+    raise_if_no_room(out)   # whatever its exit code, as in the primary scans
     if out.returncode not in (0, FAIL_EXIT):
         return {}
     return {f["fingerprint"]: f["status"] for f in parse_findings(out.stdout, all_results=True)
@@ -812,27 +1322,22 @@ def fs_scan_cmd(binary, folder):
 
 
 def scan_staged(binary, repo, entries, timeout=SCAN_TIMEOUT):
-    """TruffleHog filesystem mode on a private copy of the staged files. Every result counts (all_results)."""
-    with tempfile.TemporaryDirectory(prefix="secret-scan-staged-") as tmp:
+    """TruffleHog filesystem mode on a private copy of the staged files. Every result counts (all_results).
+    A caller outside main() (review.py's hand-off) gets a run folder of its own too, never its TMPDIR."""
+    with contextlib.nullcontext() if _work else work_folder(repo):
+        return _scan_staged(binary, repo, entries, timeout)
+
+
+def _scan_staged(binary, repo, entries, timeout):
+    with tempfile.TemporaryDirectory(prefix="secret-scan-staged-", dir=_work) as tmp:
         folder = os.path.join(tmp, "staged")
         os.mkdir(folder, 0o700)
         total, where = export_blobs(repo, entries, folder)
-        try:
-            out = subprocess.run(fs_scan_cmd(binary, folder), capture_output=True, text=True, timeout=timeout)
-        except subprocess.TimeoutExpired:
-            raise RuntimeError(f"TruffleHog timed out after {timeout}s")
-        except OSError as exc:
-            raise RuntimeError(f"TruffleHog could not start: {exc}")
+        out = scan_output(fs_scan_cmd(binary, folder), timeout, "the staged files")
         findings = parse_findings(out.stdout, base_dir=folder, all_results=True)
         hits, raws = [], {}
         for rel, path in where.items():
             hits += shape_scan_file(os.path.join(folder, rel), path, raws)
-    errors = logged_errors(out.stderr)
-    if out.returncode not in (0, FAIL_EXIT):
-        raise RuntimeError(f"TruffleHog exited {out.returncode}{': ' + errors[-1] if errors else ''}")
-    if errors:
-        raise RuntimeError(f"TruffleHog logged {len(errors)} scan error(s), so part of the staged files was not "
-                           f"read: {errors[-1]}")
     if out.returncode == FAIL_EXIT and not findings:
         raise RuntimeError("TruffleHog reported results that could not be read")
     if total > 0 and scanned_bytes(out.stderr) == 0:
@@ -894,7 +1399,7 @@ HR_HEADERS = re.compile(r"\b(?:employee|staff|worker)[ _-]?(?:id|no|number|code|
                         r"citizen[ _-]?id|id[ _-]?card|tax[ _-]?id|passport|date[ _-]?of[ _-]?birth|"
                         r"payslip|บัตรประชาชน|วันเกิด|ชื่อ-?สกุล|ชื่อ-?นามสกุล", re.I)
 BANK_ACCOUNT = re.compile(r"(?<![\d-])\d{3}-\d-\d{5}-\d(?![\d-])")
-# Written the way IDs are printed (1-2345-67890-12-3, or with spaces). email-writing's keep_out.py has a looser
+# Written the way IDs are printed (1-2345-67890-12-3, or with spaces). the writing skill's keep_out.py has a looser
 # rule on purpose (free text, no check digit); this one must not trip on timestamps in data files. A bare 13-digit number is not counted:
 # about 1 in 10 random ones (millisecond timestamps) pass the check digit. A sheet of bare IDs is still caught by
 # its column names (HR_HEADERS) or payroll words.
@@ -1395,10 +1900,12 @@ def main(argv=None):
                 refused += check_files(range_files(repo, added or ()), read_allow_text(repo, head), args.github)
         if not args.staged:
             binary = ensure_binary()
-            results = scan_ranges(repo, ranges, binary)
+            with work_folder(repo):
+                results = scan_ranges(repo, ranges, binary)
     except (RuntimeError, OSError, ValueError) as exc:
         say(f"could not run: {exc}")
-        say("the scan is required; fix the cause and run again. Never --no-verify.")
+        say("the scan is required. Never --no-verify." if isinstance(exc, NoRoom)
+            else "the scan is required; fix the cause and run again. Never --no-verify.")
         if args.github:
             print(f"::error title=Secret scan::{gh_escape('could not run: ' + str(exc))}")
         return 2
