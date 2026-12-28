@@ -1,0 +1,34 @@
+# Shared ruff settings for the lint kit, from the 2026-10-26 lint survey: the bug-focused
+# rule set, not style. lint.py passes this file with --config and runs in a
+# folder laid out like the repo, so relative globs here match repo-relative paths. Per-repo excludes go in .lint/local.json.
+target-version = "py39"          # the Mac's /usr/bin/python3; flags 3.10+ syntax
+
+[lint]
+select = [
+  "E4", "E7", "E9", "F",          # ruff defaults
+  "B",                            # bugbear: mutable defaults, useless expressions
+  "PLE", "PLW",                   # pylint errors and warnings
+  "RUF",                          # ruff bug rules
+  "S",                            # bandit (security), trimmed below
+  "DTZ001", "DTZ006",             # naive datetimes that mix with aware ones
+  "ASYNC",
+]
+ignore = [
+  # dense style our repos use on purpose
+  "E401", "E402", "E701", "E702", "E731", "E741",
+  # bugbear noise here
+  "B007", "B023", "B904", "B905",
+  # pylint noise
+  "PLW0108", "PLW0603", "PLW1510", "PLW1641", "PLW2901",
+  # Thai and typographic characters, style
+  "RUF001", "RUF002", "RUF003", "RUF005", "RUF010", "RUF012", "RUF015",
+  "RUF021", "RUF022", "RUF023", "RUF046", "RUF059", "RUF100",
+  # bandit noise for agent scripts that call git, gh, op on purpose
+  "S101", "S103", "S105", "S108", "S110", "S112", "S310", "S311", "S324",
+  "S404", "S603", "S606", "S607",
+]
+
+[lint.per-file-ignores]
+"**/test_*.py" = ["S106", "S107", "S108", "S602", "S102", "S608", "PLW0602", "DTZ001", "DTZ006"]
+"**/tests/**" = ["S106", "S107", "S108", "S602", "S102", "S608", "PLW0602", "DTZ001", "DTZ006"]
+"**/explainer-video/**" = ["F403", "F405"]

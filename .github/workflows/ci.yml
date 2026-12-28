@@ -42,6 +42,9 @@ jobs:
           fetch-depth: 0
           ref: ${{ inputs.pr_ref || '' }}
           persist-credentials: ${{ !inputs.pr_ref }}
+      # .lint/ is nuey-skills scripts/lint/kit; scripts/lint/sync.py there keeps it current.
+      - name: Lint what this change adds
+        run: python3 .lint/lint.py ci
       - name: Docs-only change?
         id: docs
         shell: bash

@@ -1,0 +1,2 @@
+# It can turn a lint tool or a lesson rule off here for everyone.
+.lint/local.json
