@@ -1,0 +1,9 @@
+# Shared ShellCheck settings for the lint kit. lint.py passes this file with --rcfile and
+# runs shellcheck with -S warning: errors and warnings only, no info or style notes.
+#
+# Follow `source` lines to files ShellCheck can find.
+external-sources=true
+# SC1091: a sourced file is not given on the command line (common in hooks); not a bug.
+disable=SC1091
+# SC2154, SC2034: a variable that another file sets looks unset, and one that another file reads looks unused.
+disable=SC2154,SC2034

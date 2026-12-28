@@ -8,7 +8,7 @@ answer is "None". Where a fact is truly unknown, write what exists and add a lin
 This repository is **public**. Write nothing private here: no internal paths, no secret values or
 vault item names, no names of private repositories.
 
-Last updated: 2026-10-18 by claude-code.
+Last updated: 2026-12-28 by claude-code (the shared lint runs at each commit and in the `ci` check).
 
 ## What this repo is
 
@@ -46,7 +46,13 @@ grep -n 'mcp.furringline.com' .mcp.json mcp.json gemini-extension.json server.js
 
 ## Typecheck and lint
 
-None beyond the JSON check above.
+The shared lint of nuey-skills (`scripts/lint`) reports only what a change adds: `python3 .lint/lint.py staged` in the
+pre-commit hook and `python3 .lint/lint.py ci` in the `ci` check. A line it is wrong about takes `lint-ok: <rule id>
+<reason>` (one of our lesson rules) or the tool's own ignore comment (a linter). When its tools could not be downloaded
+the check says so and passes on a second run. `.lint/` is a copy that nuey-skills writes again each week; only its
+`local.json`, which leaves out files or turns a tool off with a reason, belongs to this repository.
+
+Nothing else beyond the JSON check above.
 
 ## Run locally
 

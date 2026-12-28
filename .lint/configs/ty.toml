@@ -1,0 +1,22 @@
+# Shared ty settings: only the rules that are right about code that works. On nuey-skills' 1,050 Python files (27 December
+# 2026) they had 31 findings; no-matching-overload, index-out-of-bounds and not-callable had 85 more, all about a dict of
+# mixed values or a list ty took for a tuple. lint.py drops what ty itself is not sure of.
+[environment]
+python-version = "3.12"
+python-platform = "all"
+
+[rules]
+all = "ignore"
+missing-argument = "error"
+too-many-positional-arguments = "error"
+unknown-argument = "error"
+parameter-already-assigned = "error"
+positional-only-parameter-as-kwarg = "error"
+invalid-argument-type = "error"
+missing-attribute = "error"
+missing-module-member = "error"
+invalid-explicit-return = "error"
+invalid-await = "error"
+unused-coroutine = "error"
+invalid-raise = "error"
+invalid-exception-caught = "error"

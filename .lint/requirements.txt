@@ -1,0 +1,4 @@
+# The pinned lint tools. lint.py installs them in a cache folder of their own, never in the repository or the system.
+ruff==0.17.6
+ty==1.5.0
+shellcheck-py==0.11.0.1

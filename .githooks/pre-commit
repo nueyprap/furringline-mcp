@@ -19,4 +19,21 @@ if [ "$ss_rc" != 0 ]; then
   exit 1
 fi
 # <<< secret-scan <<<
+# >>> lint >>>
+# Managed by nuey-skills scripts/lint/install.py; edits inside these markers are overwritten.
+# Refuses a commit that adds something a linter or one of our lessons catches. A lint that cannot run only warns, as CI
+# runs the same check: Python exits 1 too when lint.py cannot start, so a refusal needs the lint's own finding line.
+if command -v python3 >/dev/null 2>&1; then
+  lint=0
+  lint_said=$(python3 .lint/lint.py staged 2>&1) || lint=$?
+  [ -z "$lint_said" ] || printf '%s\n' "$lint_said" >&2
+  if [ "$lint" = 1 ] && printf '%s\n' "$lint_said" | grep -E '^lint: [0-9]+ new finding' >/dev/null; then
+    echo "lint: commit refused; fix the lines above and commit again. Never --no-verify." >&2
+    echo "Is it wrong about a line? A lesson rule: lint-ok: <rule id> <reason of 3+ words> in a comment on it. A linter: its own ignore comment with the code (noqa, ty: ignore[<code>], shellcheck disable, eslint-disable-line)." >&2
+    exit 1
+  elif [ "$lint" != 0 ]; then
+    echo "WARN  the lint could not run (.lint/lint.py staged exit $lint); CI still runs it." >&2
+  fi
+fi
+# <<< lint <<<
 exit 0
